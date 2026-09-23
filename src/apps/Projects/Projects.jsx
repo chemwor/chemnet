@@ -262,6 +262,44 @@ Once this works end-to-end, the long-term plan is the bigger version: custom PCB
     ],
     links: [],
   },
+  {
+    id: 'hundred-miles',
+    name: '100 Miles in a Month',
+    icon: '🏃',
+    status: 'completed',
+    type: 'challenge',
+    tagline: 'Twenty-seven runs in twenty-two days, in the month my job disappeared.',
+    description: `At the start of September 2026 I sent a screenshot of a 50-mile month to a group of friends and asked if they thought I could double it. They said it was possible, that it wouldn't be easy, and that it was a little crazy to try. That was all it took.
+
+The reasonable plan was 3s and 6s spread across the whole month. It lasted two weeks. Then the light days became 6 and the heavy days became 9, the finish moved up to a Wednesday, and then to a Tuesday because there was a bragging reason to finish a day early. I landed on 100.0 on Sept 22 with a 6-miler at a zombie shuffle and a 0.3-mile lap on a track, because I had a haircut to get to.
+
+The running turned out to be the easy part of September. I was laid off the same month. The runs were the routine that kept me sane: run, come home, apply to jobs, work on TextMags.
+
+Every run is on the site, with the mile splits, the pace chart against the goal of staying under eight minutes a mile, the calendar, and the essay.`,
+    stack: ['Nike Run Club', 'Nike Pegasus 42', 'Smyrna · Atlanta · Austell', 'Vanilla JS + SVG', 'Netlify', 'Supabase'],
+    photosLabel: 'From the road',
+    photos: [
+      { src: 'https://cxbfuzqjlqipjyinhzqv.supabase.co/storage/v1/object/public/photos/hundred-miles/hundred-miles-01-the-bridge-with-contrails.jpg', caption: 'The bridge on the morning of the last run, 6.3 miles to go.' },
+      { src: 'https://cxbfuzqjlqipjyinhzqv.supabase.co/storage/v1/object/public/photos/hundred-miles/hundred-miles-03-under-the-pines.jpg', caption: 'Under the pines, Sept 17, the second three-miler of the day.' },
+      { src: 'https://cxbfuzqjlqipjyinhzqv.supabase.co/storage/v1/object/public/photos/hundred-miles/hundred-miles-05-caterpillar-on-the-boardwalk.jpg', caption: 'A caterpillar on the boardwalk, Sept 21, between runs two and three.' },
+      { src: 'https://cxbfuzqjlqipjyinhzqv.supabase.co/storage/v1/object/public/photos/hundred-miles/hundred-miles-07-calmer-water.jpg', caption: 'Calmer water. The creek under the bridge, Sept 22.' },
+    ],
+    learnings: [
+      'The mountain does not care how strong you are and neither does the month. Consistency compounds: 27 runs, 18 mornings, one day at a time.',
+      'Running gave me targets I could see in a month that handed out none. Finish early. Stay under eight. In a job search, nobody can tell you how many applications get an interview.',
+      'The mean voice is loud and wrong more often than a weather app. Finishing 9 miles before most people are awake builds the other voice.',
+      'You cannot take on 100 miles, or a layoff, all at once. But you can make it to the next tree.',
+    ],
+    notes: 'Numbers: 100.0 mi, 27 runs, 13h 15m, 7:57 average pace, fastest run 6:52, two 9-milers, a 9-day streak to finish. Every run was logged in Nike Run Club and transcribed onto the site by hand.',
+    roadmap: [
+      { item: 'Double last month: 100 miles in September', done: true },
+      { item: 'Keep the average under 8:00 a mile', done: true },
+      { item: 'Finish early (Tuesday the 22nd)', done: true },
+      { item: 'Next phase is speed: a mile in the 5s', done: false },
+      { item: 'Under 5, like when I was 14', done: false },
+    ],
+    links: [{ label: 'Every run, at 100miles.ericchemwor.com', url: 'https://100miles.ericchemwor.com/' }],
+  },
 ]
 
 const STATUS_STYLES = {
@@ -273,7 +311,7 @@ const STATUS_STYLES = {
   completed: { color: '#888', label: 'DONE', bg: '#2a2a2a' },
 }
 
-const TYPE_LABELS = { tech: '💻 Software', physical: '🔧 Physical', hybrid: '⚡ Software + Hardware' }
+const TYPE_LABELS = { tech: '💻 Software', physical: '🔧 Physical', hybrid: '⚡ Software + Hardware', challenge: '🏃 Challenge' }
 
 // ── Desktop View ──
 function DesktopProjects() {
