@@ -5,6 +5,7 @@ import { useProfile } from '../../context/ProfileContext'
 import { useDesktopConfig } from '../../hooks/useDesktopConfig'
 import { useInitialItem } from '../../hooks/useInitialItem'
 import { OwnerManager } from '../_shared/OwnerManager'
+import { isLocked, unlock } from '../../lib/lockedPost'
 
 // ════════════════════════════════════════════════════════════════════════
 // Blog — an early-2000s personal weblog (LiveJournal / Xanga lineage).
@@ -40,8 +41,8 @@ const INK_SOFT = '#6b6453'
 
 // ── content helpers ──────────────────────────────────────────────────────
 
-// Split prose into block-level markdown: paragraphs, `>` pull quotes, and
-// `---` / `***` ornamental dividers. Inline markup is left as-is for legibility.
+// Split prose into block-level markdown: paragraphs, `## ` subheadings, `>`
+// pull quotes, and `---` / `***` ornamental dividers. Inline markup is left as-is for legibility.
 function parseBlocks(text) {
   return (text || '')
     .split(/\n\s*\n/)
@@ -49,12 +50,38 @@ function parseBlocks(text) {
       const t = raw.trim()
       if (!t) return null
       if (/^([-*_])\1{2,}$/.test(t)) return { type: 'divider' }
+      if (/^#{1,3}\s/.test(t)) return { type: 'heading', text: t.replace(/^#{1,3}\s+/, '') }
       if (t.startsWith('>')) {
         return { type: 'quote', text: t.split('\n').map(l => l.replace(/^>\s?/, '')).join('\n') }
       }
       return { type: 'p', text: t }
     })
     .filter(Boolean)
+}
+
+// Posts are plain prose, so a URL typed into a sentence is just text. Turn
+// full links and bare hostnames into anchors, leaving any trailing sentence
+// punctuation outside the link.
+const LINK_RE = /(https?:\/\/[^\s<>()]+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|co)(?:\/[^\s<>()]*)?)/gi
+
+function linkify(text) {
+  const s = String(text || '')
+  const out = []
+  let last = 0
+  for (const m of s.matchAll(LINK_RE)) {
+    let token = m[0]
+    const trail = (token.match(/[.,;:!?]+$/) || [''])[0]
+    if (trail) token = token.slice(0, -trail.length)
+    if (m.index > last) out.push(s.slice(last, m.index))
+    out.push(
+      <a key={m.index} href={/^https?:/i.test(token) ? token : `https://${token}`} target="_blank" rel="noreferrer" style={{ color: 'var(--color-accent)' }}>{token}</a>,
+    )
+    if (trail) out.push(trail)
+    last = m.index + m[0].length
+  }
+  if (!out.length) return s
+  if (last < s.length) out.push(s.slice(last))
+  return out
 }
 
 const fmtLong = (d) => new Date(d).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
@@ -146,10 +173,13 @@ function ArticleBody({ text, showRaw }) {
         if (b.type === 'divider') {
           return <div key={i} style={{ textAlign: 'center', color: 'var(--color-accent)', letterSpacing: 6, margin: '26px 0', fontSize: 13 }}>✦ ─────────</div>
         }
+        if (b.type === 'heading') {
+          return <h2 key={i} style={{ fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 20, fontWeight: 700, lineHeight: 1.3, margin: '28px 0 10px', color: INK, clear: 'both' }}>{b.text}</h2>
+        }
         if (b.type === 'quote') {
           return (
             <blockquote key={i} style={{ margin: '20px 0', padding: '6px 0 6px 18px', borderLeft: '4px solid var(--color-accent)', fontFamily: 'Georgia, "Times New Roman", serif', fontStyle: 'italic', fontSize: 19, lineHeight: 1.55, color: '#403828' }}>
-              {b.text}
+              {linkify(b.text)}
             </blockquote>
           )
         }
@@ -157,12 +187,58 @@ function ArticleBody({ text, showRaw }) {
         return (
           <p key={i} style={{ margin: '0 0 16px', fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 16, lineHeight: 1.8, color: INK, textAlign: 'justify' }}>
             {useCap
-              ? <><span style={{ float: 'left', fontFamily: 'Georgia, serif', fontWeight: 700, fontSize: 56, lineHeight: 0.74, padding: '6px 8px 0 0', color: 'var(--color-accent)' }}>{b.text[0]}</span>{b.text.slice(1)}</>
-              : b.text}
+              ? <><span style={{ float: 'left', fontFamily: 'Georgia, serif', fontWeight: 700, fontSize: 56, lineHeight: 0.74, padding: '6px 8px 0 0', color: 'var(--color-accent)' }}>{b.text[0]}</span>{linkify(b.text.slice(1))}</>
+              : linkify(b.text)}
           </p>
         )
       })}
     </div>
+  )
+}
+
+// Unlocked plaintext, kept for the session so reopening a post doesn't re-ask.
+const unlockedCache = new Map()
+
+function useUnlocked(post) {
+  const locked = isLocked(post.content)
+  const [text, setText] = useState(() => (locked ? unlockedCache.get(post.id) ?? null : post.content))
+  const onUnlock = useCallback((plain) => { unlockedCache.set(post.id, plain); setText(plain) }, [post.id])
+  return { locked: locked && text == null, text: text ?? '', onUnlock }
+}
+
+function PasswordGate({ post, onUnlock }) {
+  const [pw, setPw] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [wrong, setWrong] = useState(false)
+  const submit = async (e) => {
+    e.preventDefault()
+    if (!pw || busy) return
+    setBusy(true)
+    const plain = await unlock(post.content, pw)
+    setBusy(false)
+    if (plain == null) { setWrong(true); return }
+    onUnlock(plain)
+  }
+  return (
+    <form onSubmit={submit} style={{ textAlign: 'center', padding: '28px 0 12px', fontFamily: '"Courier Prime", monospace', color: INK }}>
+      <div style={{ fontSize: 32, marginBottom: 8 }}>🔒</div>
+      <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>This entry is password protected.</div>
+      <div style={{ fontSize: 12, color: INK_SOFT, marginBottom: 16 }}>Enter the password to read it.</div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+        <input
+          type="password"
+          value={pw}
+          onChange={e => { setPw(e.target.value); setWrong(false) }}
+          autoFocus
+          placeholder="password"
+          style={{ background: '#fff', border: `1px solid ${wrong ? 'var(--color-accent)' : '#999'}`, padding: '6px 10px', fontFamily: 'inherit', fontSize: 14, color: '#000', width: 200, maxWidth: '100%' }}
+        />
+        <button type="submit" disabled={busy} style={{ background: 'var(--color-accent)', color: '#1a1207', border: '1px solid #808080', padding: '6px 14px', fontFamily: 'inherit', fontSize: 13, fontWeight: 700, cursor: busy ? 'wait' : 'pointer' }}>
+          {busy ? 'Unlocking…' : 'Unlock'}
+        </button>
+      </div>
+      {wrong && <div style={{ fontSize: 12, color: 'var(--color-accent)', marginTop: 10 }}>Wrong password.</div>}
+    </form>
   )
 }
 
@@ -257,6 +333,42 @@ function HitCounterBlock({ posts }) {
   )
 }
 
+// Shareable link to one post. The shells already open ?app=blog&item=<id>
+// straight into the post on load; keep the path so /u/:handle links stay on
+// that member's node.
+function postLink(post) {
+  const url = new URL(window.location.pathname, window.location.origin)
+  url.searchParams.set('app', 'blog')
+  url.searchParams.set('item', post.id)
+  return url.toString()
+}
+
+function ShareButton({ post, mobile }) {
+  const [copied, setCopied] = useState(false)
+  if (String(post.id).startsWith('fallback')) return null
+  const share = async () => {
+    const url = postLink(post)
+    if (mobile && navigator.share) {
+      try { await navigator.share({ title: post.title, url }); return } catch (e) { if (e?.name === 'AbortError') return }
+    }
+    try { await navigator.clipboard.writeText(url) } catch { window.prompt('Copy this link:', url); return }
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1800)
+  }
+  return (
+    <button
+      onClick={share}
+      title="Copy a link to this entry"
+      className="cursor-pointer"
+      style={mobile
+        ? { border: 'none', background: 'transparent', color: 'var(--color-accent)', fontSize: 15, fontFamily: '"Courier Prime", monospace' }
+        : { background: '#d4d0c8', color: '#000', border: '1px solid #808080', padding: '2px 8px', fontFamily: 'inherit', fontSize: 11 }}
+    >
+      {copied ? '✓ Link copied' : (mobile ? 'Share' : '🔗 Copy link')}
+    </button>
+  )
+}
+
 function RssButton({ block }) {
   const btn = (
     <a
@@ -291,6 +403,7 @@ function DesktopPost({ post, posts, onBack, onTag, onMonth }) {
   const { config } = useDesktopConfig()
   const [showRaw, setShowRaw] = useState(false)
   const [likes, toggleLike] = useLikes(post)
+  const gate = useUnlocked(post)
 
   useEffect(() => { repo.posts.incrementViews(post.id) }, [post.id, repo])
 
@@ -307,7 +420,7 @@ function DesktopPost({ post, posts, onBack, onTag, onMonth }) {
             <button onClick={() => setShowRaw(true)} className="px-2 py-0.5 cursor-pointer" style={{ background: showRaw ? 'var(--color-accent)' : '#d4d0c8', color: showRaw ? '#1a1207' : '#000', border: '1px solid #808080', borderLeft: 'none', fontFamily: 'inherit', fontSize: 11 }}>Raw draft</button>
           </div>
         )}
-        <div className="ml-auto"><RssButton /></div>
+        <div className="ml-auto flex items-center gap-2"><ShareButton post={post} /><RssButton /></div>
       </div>
 
       {/* two columns */}
@@ -318,10 +431,14 @@ function DesktopPost({ post, posts, onBack, onTag, onMonth }) {
             <h1 style={{ fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 30, fontWeight: 700, lineHeight: 1.15, margin: '0 0 12px', color: INK }}>{post.title}</h1>
             <MetaHeader post={post} nowPlaying={nowPlaying} />
             {!showRaw && post.note && (
-              <div style={{ fontFamily: '"Courier Prime", monospace', fontSize: 12, fontStyle: 'italic', color: INK_SOFT, marginBottom: 18 }}>{post.note}</div>
+              <div style={{ fontFamily: '"Courier Prime", monospace', fontSize: 12, fontStyle: 'italic', color: INK_SOFT, marginBottom: 18 }}>{linkify(post.note)}</div>
             )}
-            <ArticleBody text={showRaw && post.raw ? post.raw : post.content} showRaw={showRaw} />
-            {!showRaw && <ArticleFooter post={post} likes={likes} toggleLike={toggleLike} onTag={onTag} />}
+            {gate.locked
+              ? <PasswordGate post={post} onUnlock={gate.onUnlock} />
+              : <>
+                  <ArticleBody text={showRaw && post.raw ? post.raw : gate.text} showRaw={showRaw} />
+                  {!showRaw && <ArticleFooter post={post} likes={likes} toggleLike={toggleLike} onTag={onTag} />}
+                </>}
           </article>
 
           {/* sidebar */}
@@ -354,7 +471,7 @@ function FloppyCard({ post, onOpen }) {
       </div>
       {/* label */}
       <div style={{ background: PAPER, padding: '7px 8px', minHeight: 78 }}>
-        <div style={{ fontFamily: 'Georgia, serif', fontSize: 13, fontWeight: 700, color: INK, lineHeight: 1.2, marginBottom: 4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{post.title}</div>
+        <div style={{ fontFamily: 'Georgia, serif', fontSize: 13, fontWeight: 700, color: INK, lineHeight: 1.2, marginBottom: 4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{isLocked(post.content) && '🔒 '}{post.title}</div>
         <div style={{ fontFamily: '"Courier Prime", monospace', fontSize: 10, color: INK_SOFT }}>{fmtShort(post.created_at)}</div>
         <div style={{ fontFamily: '"Courier Prime", monospace', fontSize: 10, color: INK_SOFT, marginTop: 2 }}>{post.views || 0} reads</div>
       </div>
@@ -425,7 +542,7 @@ function MobileList({ posts, allPosts, onOpen, query, setQuery }) {
       <div className="flex-1 overflow-auto">
         <div style={{ padding: '0 16px 4px', fontSize: 11, color: '#8e8e93', fontWeight: 600, textTransform: 'uppercase' }}>{posts.length} of {allPosts.length} entries</div>
         {posts.map(post => {
-          const preview = (post.content || '').slice(0, 80).replace(/\n/g, ' ') + '…'
+          const preview = isLocked(post.content) ? '🔒 Password protected' : (post.content || '').slice(0, 80).replace(/\n/g, ' ') + '…'
           return (
             <div key={post.id} onClick={() => onOpen(post.id)} style={{ padding: '12px 16px', background: '#fff', borderBottom: '0.5px solid #e5e5ea' }}>
               <div style={{ fontSize: 15, fontWeight: 600, color: '#000', marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{post.title}</div>
@@ -447,6 +564,7 @@ function MobilePost({ post, posts, onBack, onTag, onMonth }) {
   const { config } = useDesktopConfig()
   const [showRaw, setShowRaw] = useState(false)
   const [likes, toggleLike] = useLikes(post)
+  const gate = useUnlocked(post)
 
   useEffect(() => { repo.posts.incrementViews(post.id) }, [post.id, repo])
 
@@ -462,15 +580,20 @@ function MobilePost({ post, posts, onBack, onTag, onMonth }) {
             <button onClick={() => setShowRaw(true)} className="border-none cursor-pointer px-2 py-0.5" style={{ background: showRaw ? 'var(--color-accent)' : 'transparent', borderRadius: 4, fontSize: 11, color: showRaw ? '#1a1207' : '#000', fontFamily: '"Courier Prime", monospace' }}>Raw</button>
           </div>
         )}
+        <ShareButton post={post} mobile />
       </div>
 
       <div className="flex-1 overflow-auto" style={{ padding: 12 }}>
         <article style={{ background: PAPER, border: `1px solid ${PAPER_EDGE}`, boxShadow: '2px 2px 0 rgba(0,0,0,0.12)', padding: '24px 20px', marginBottom: 14 }}>
           <h1 style={{ fontFamily: 'Georgia, "Times New Roman", serif', fontSize: 24, fontWeight: 700, lineHeight: 1.2, margin: '0 0 12px', color: INK }}>{post.title}</h1>
           <MetaHeader post={post} nowPlaying={nowPlaying} />
-          {!showRaw && post.note && <div style={{ fontFamily: '"Courier Prime", monospace', fontSize: 12, fontStyle: 'italic', color: INK_SOFT, marginBottom: 16 }}>{post.note}</div>}
-          <ArticleBody text={showRaw && post.raw ? post.raw : post.content} showRaw={showRaw} />
-          {!showRaw && <ArticleFooter post={post} likes={likes} toggleLike={toggleLike} onTag={onTag} />}
+          {!showRaw && post.note && <div style={{ fontFamily: '"Courier Prime", monospace', fontSize: 12, fontStyle: 'italic', color: INK_SOFT, marginBottom: 16 }}>{linkify(post.note)}</div>}
+          {gate.locked
+            ? <PasswordGate post={post} onUnlock={gate.onUnlock} />
+            : <>
+                <ArticleBody text={showRaw && post.raw ? post.raw : gate.text} showRaw={showRaw} />
+                {!showRaw && <ArticleFooter post={post} likes={likes} toggleLike={toggleLike} onTag={onTag} />}
+              </>}
         </article>
 
         <Sidebar posts={posts} nowPlaying={nowPlaying} onTag={onTag} onMonth={onMonth} />
@@ -522,7 +645,7 @@ export default function Blog() {
     if (tag) out = out.filter(p => (p.tags || []).includes(tag))
     if (month) out = out.filter(p => monthKey(p.created_at) === month)
     const q = query.trim().toLowerCase()
-    if (q) out = out.filter(p => `${p.title} ${p.content} ${p.filename || ''}`.toLowerCase().includes(q))
+    if (q) out = out.filter(p => `${p.title} ${isLocked(p.content) ? '' : p.content} ${p.filename || ''}`.toLowerCase().includes(q))
     return out
   }, [posts, sort, category, tag, month, query])
 
