@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { submitSolitaire, getGameScore } from '../../lib/highscores'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 // ── Constants ──
 const SUITS = ['♠', '♥', '♦', '♣']
@@ -12,6 +13,8 @@ const CARD_H = 98
 const CARD_GAP = 4
 const FACE_DOWN_OFFSET = 5
 const FACE_UP_OFFSET = 22
+// Widest row (stock, waste fan, spacer, 4 foundations) plus the field's padding
+const FIELD_W = CARD_W * 7 + 30 + CARD_GAP * 6 + 24
 
 function isRed(card) { return RED_SUITS.has(card.suit) }
 
@@ -233,14 +236,90 @@ function WinAnimation() {
 // ── Timer ──
 function Timer({ running }) {
   const [seconds, setSeconds] = useState(0)
+  // The clock stops while the window is minimized or behind another window
+  const active = useWindowActive()
   useEffect(() => {
-    if (!running) return
+    if (!running || !active) return
     const interval = setInterval(() => setSeconds(s => s + 1), 1000)
     return () => clearInterval(interval)
-  }, [running])
+  }, [running, active])
   const mins = String(Math.floor(seconds / 60)).padStart(2, '0')
   const secs = String(seconds % 60).padStart(2, '0')
   return <span>{mins}:{secs}</span>
+}
+
+// ── Game logic helpers ──
+function canPlaceOnTableau(card, targetCol) {
+  if (targetCol.length === 0) return card.rank === 'K'
+  const top = targetCol[targetCol.length - 1]
+  if (!top.faceUp) return false
+  return top.value === card.value + 1 && isRed(card) !== isRed(top)
+}
+
+function canPlaceOnFoundation(card, foundation) {
+  if (foundation.length === 0) return card.rank === 'A'
+  const top = foundation[foundation.length - 1]
+  return top.suit === card.suit && top.value === card.value - 1
+}
+
+function flipTopCard(col) {
+  if (col.length > 0 && !col[col.length - 1].faceUp) {
+    col[col.length - 1] = { ...col[col.length - 1], faceUp: true }
+  }
+}
+
+function removeFromSource(next, sel) {
+  if (sel.source === 'waste') {
+    next.waste = next.waste.slice(0, -1)
+  } else if (sel.source === 'tableau') {
+    next.tableau[sel.colIdx] = next.tableau[sel.colIdx].slice(0, sel.cardIdx)
+    flipTopCard(next.tableau[sel.colIdx])
+  } else if (sel.source === 'foundation') {
+    next.foundations[sel.colIdx] = next.foundations[sel.colIdx].slice(0, -1)
+  }
+}
+
+function getCardsFromSelection(prev, sel) {
+  if (sel.source === 'waste') {
+    return prev.waste.length > 0 ? [prev.waste[prev.waste.length - 1]] : []
+  } else if (sel.source === 'tableau') {
+    return prev.tableau[sel.colIdx].slice(sel.cardIdx)
+  } else if (sel.source === 'foundation') {
+    const f = prev.foundations[sel.colIdx]
+    return f.length > 0 ? [f[f.length - 1]] : []
+  }
+  return []
+}
+
+function cloneGame(prev) {
+  return {
+    ...prev,
+    tableau: prev.tableau.map(c => [...c]),
+    foundations: prev.foundations.map(f => [...f]),
+    waste: [...prev.waste],
+    stock: [...prev.stock],
+  }
+}
+
+// Returns the next game state if `sel` can move to the target, otherwise null
+function applyPlace(prev, sel, target, targetColIdx) {
+  const cards = getCardsFromSelection(prev, sel)
+  if (cards.length === 0) return null
+  if (target === 'foundation' && cards.length === 1 && canPlaceOnFoundation(cards[0], prev.foundations[targetColIdx])) {
+    const next = cloneGame(prev)
+    removeFromSource(next, sel)
+    next.foundations[targetColIdx] = [...next.foundations[targetColIdx], cards[0]]
+    next.score = prev.score + 10
+    return next
+  }
+  if (target === 'tableau' && canPlaceOnTableau(cards[0], prev.tableau[targetColIdx])) {
+    const next = cloneGame(prev)
+    removeFromSource(next, sel)
+    next.tableau[targetColIdx] = [...next.tableau[targetColIdx], ...cards]
+    next.score = prev.score + (sel.source === 'waste' ? 5 : 0)
+    return next
+  }
+  return null
 }
 
 // ── Main Component ──
@@ -250,6 +329,18 @@ export default function Solitaire() {
   const [moves, setMoves] = useState(0)
   const [timerRunning, setTimerRunning] = useState(false)
   const [dragData, setDragData] = useState(null)
+  const [dealId, setDealId] = useState(0)
+  const [zoom, setZoom] = useState(1)
+  const fieldRef = useRef(null)
+
+  // Scale the table down to fit narrow windows and phones
+  useEffect(() => {
+    const el = fieldRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setZoom(Math.min(1, el.clientWidth / FIELD_W)))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
 
   const won = game.foundations.every(f => f.length === 13)
 
@@ -265,54 +356,12 @@ export default function Solitaire() {
     setSelected(null)
     setMoves(0)
     setTimerRunning(false)
+    setDealId(d => d + 1)
   }, [])
 
   const startTimer = useCallback(() => {
     if (!timerRunning) setTimerRunning(true)
   }, [timerRunning])
-
-  // ── Game logic helpers ──
-  const canPlaceOnTableau = (card, targetCol) => {
-    if (targetCol.length === 0) return card.rank === 'K'
-    const top = targetCol[targetCol.length - 1]
-    if (!top.faceUp) return false
-    return top.value === card.value + 1 && isRed(card) !== isRed(top)
-  }
-
-  const canPlaceOnFoundation = (card, foundation) => {
-    if (foundation.length === 0) return card.rank === 'A'
-    const top = foundation[foundation.length - 1]
-    return top.suit === card.suit && top.value === card.value - 1
-  }
-
-  const flipTopCard = (col) => {
-    if (col.length > 0 && !col[col.length - 1].faceUp) {
-      col[col.length - 1] = { ...col[col.length - 1], faceUp: true }
-    }
-  }
-
-  const removeFromSource = (next, sel) => {
-    if (sel.source === 'waste') {
-      next.waste = next.waste.slice(0, -1)
-    } else if (sel.source === 'tableau') {
-      next.tableau[sel.colIdx] = next.tableau[sel.colIdx].slice(0, sel.cardIdx)
-      flipTopCard(next.tableau[sel.colIdx])
-    } else if (sel.source === 'foundation') {
-      next.foundations[sel.colIdx] = next.foundations[sel.colIdx].slice(0, -1)
-    }
-  }
-
-  const getCardsFromSelection = (prev, sel) => {
-    if (sel.source === 'waste') {
-      return prev.waste.length > 0 ? [prev.waste[prev.waste.length - 1]] : []
-    } else if (sel.source === 'tableau') {
-      return prev.tableau[sel.colIdx].slice(sel.cardIdx)
-    } else if (sel.source === 'foundation') {
-      const f = prev.foundations[sel.colIdx]
-      return f.length > 0 ? [f[f.length - 1]] : []
-    }
-    return []
-  }
 
   // ── Draw from stock ──
   const drawFromStock = useCallback(() => {
@@ -333,58 +382,28 @@ export default function Solitaire() {
   }, [startTimer])
 
   // ── Try to place selection at target ──
+  // State changes happen here rather than inside a setGame updater, since
+  // StrictMode runs updaters twice and double-counted moves.
   const tryPlace = useCallback((sel, target, targetColIdx) => {
     startTimer()
-    setGame(prev => {
-      const cards = getCardsFromSelection(prev, sel)
-      if (cards.length === 0) return prev
-
-      const next = {
-        ...prev,
-        tableau: prev.tableau.map(c => [...c]),
-        foundations: prev.foundations.map(f => [...f]),
-        waste: [...prev.waste],
-        stock: [...prev.stock],
-      }
-
-      if (target === 'foundation' && cards.length === 1) {
-        if (canPlaceOnFoundation(cards[0], next.foundations[targetColIdx])) {
-          removeFromSource(next, sel)
-          next.foundations[targetColIdx] = [...next.foundations[targetColIdx], cards[0]]
-          next.score = prev.score + 10
-          setMoves(m => m + 1)
-          setSelected(null)
-          return next
-        }
-      }
-
-      if (target === 'tableau') {
-        if (canPlaceOnTableau(cards[0], next.tableau[targetColIdx])) {
-          removeFromSource(next, sel)
-          next.tableau[targetColIdx] = [...next.tableau[targetColIdx], ...cards]
-          next.score = prev.score + (sel.source === 'waste' ? 5 : 0)
-          setMoves(m => m + 1)
-          setSelected(null)
-          return next
-        }
-      }
-
-      return prev
-    })
-  }, [startTimer])
+    const next = applyPlace(game, sel, target, targetColIdx)
+    if (!next) return false
+    setGame(next)
+    setMoves(m => m + 1)
+    setSelected(null)
+    return true
+  }, [game, startTimer])
 
   // ── Click handler ──
   const handleClick = useCallback((source, colIdx, cardIdx) => {
     if (selected) {
-      const placed = { source, colIdx, cardIdx }
       // Clicking same card deselects
       if (selected.source === source && selected.colIdx === colIdx && selected.cardIdx === cardIdx) {
         setSelected(null)
         return
       }
-      tryPlace(selected, source, colIdx)
-      // If tryPlace didn't clear selection, re-select the new card
-      setSelected(prev => prev ? { source, colIdx, cardIdx } : null)
+      // If the move fails, select the clicked card instead
+      if (!tryPlace(selected, source, colIdx)) setSelected({ source, colIdx, cardIdx })
     } else {
       setSelected({ source, colIdx, cardIdx })
     }
@@ -392,33 +411,12 @@ export default function Solitaire() {
 
   // ── Double-click: auto-send to foundation ──
   const handleDoubleClick = useCallback((source, colIdx, cardIdx) => {
-    startTimer()
-    setGame(prev => {
-      const sel = { source, colIdx, cardIdx }
-      const cards = getCardsFromSelection(prev, sel)
-      if (cards.length !== 1) return prev
-
-      const next = {
-        ...prev,
-        tableau: prev.tableau.map(c => [...c]),
-        foundations: prev.foundations.map(f => [...f]),
-        waste: [...prev.waste],
-        stock: [...prev.stock],
-      }
-
-      for (let f = 0; f < 4; f++) {
-        if (canPlaceOnFoundation(cards[0], next.foundations[f])) {
-          removeFromSource(next, sel)
-          next.foundations[f] = [...next.foundations[f], cards[0]]
-          next.score = prev.score + 10
-          setMoves(m => m + 1)
-          setSelected(null)
-          return next
-        }
-      }
-      return prev
-    })
-  }, [startTimer])
+    const sel = { source, colIdx, cardIdx }
+    if (getCardsFromSelection(game, sel).length !== 1) return
+    for (let f = 0; f < 4; f++) {
+      if (tryPlace(sel, 'foundation', f)) return
+    }
+  }, [game, tryPlace])
 
   // ── Drag & Drop ──
   const handleDragStart = useCallback((e, source, colIdx, cardIdx) => {
@@ -456,7 +454,7 @@ export default function Solitaire() {
         className="flex items-center justify-between px-3 py-1.5 shrink-0"
         style={{ background: '#1e5c10', borderBottom: '1px solid #0f3a08' }}
       >
-        <div className="flex gap-3">
+        <div className="flex gap-1">
           <button
             onClick={newGame}
             className="px-2 py-0.5 text-xs cursor-pointer border-none"
@@ -478,16 +476,17 @@ export default function Solitaire() {
             Deal
           </button>
         </div>
-        <div className="flex gap-4 text-xs" style={{ color: '#c8e6c0', fontFamily: 'Tahoma, Arial, sans-serif' }}>
+        <div className="flex gap-2 text-xs" style={{ color: '#c8e6c0', fontFamily: 'Tahoma, Arial, sans-serif' }}>
           <span>Score: {game.score}</span>
           <span>Best: {getGameScore('solitaire').highScore || 0}</span>
           <span>Moves: {moves}</span>
-          <span><Timer running={timerRunning} /></span>
+          <span><Timer key={dealId} running={timerRunning} /></span>
         </div>
       </div>
 
       {/* Playing field */}
-      <div className="flex-1 overflow-auto p-3" style={{ minHeight: 0 }}>
+      <div ref={fieldRef} className="flex-1 overflow-auto" style={{ minHeight: 0 }}>
+      <div style={{ padding: 12, width: FIELD_W, zoom }}>
         {/* Top row: Stock, Waste, gap, Foundations */}
         <div className="flex items-start mb-4" style={{ gap: CARD_GAP }}>
           {/* Stock */}
@@ -596,6 +595,7 @@ export default function Solitaire() {
             </div>
           ))}
         </div>
+      </div>
       </div>
 
       {/* Win animation */}

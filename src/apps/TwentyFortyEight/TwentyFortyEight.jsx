@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const SIZE = 4
 
@@ -114,10 +115,12 @@ export default function TwentyFortyEight() {
   const [score, setScore] = useState(0)
   const [gameOver, setGameOver] = useState(false)
   const [won, setWon] = useState(false)
+  // After "Keep Going" the win overlay must not come back on every move
+  const [keepPlaying, setKeepPlaying] = useState(false)
   const touchStart = useRef(null)
 
   const handleMove = useCallback((direction) => {
-    if (gameOver) return
+    if (gameOver || (won && !keepPlaying)) return
     const result = move(grid, direction)
     if (!result.moved) return
 
@@ -126,28 +129,40 @@ export default function TwentyFortyEight() {
     setGrid(newGrid)
     setScore(newScore)
 
-    if (hasWon(newGrid) && !won) setWon(true)
+    if (hasWon(newGrid) && !won && !keepPlaying) setWon(true)
 
     if (!canMove(newGrid)) {
       setGameOver(true)
       submitScore('2048', newScore)
     }
-  }, [grid, score, gameOver, won])
+  }, [grid, score, gameOver, won, keepPlaying])
 
   const newGame = useCallback(() => {
     setGrid(addRandom(addRandom(emptyGrid())))
     setScore(0)
     setGameOver(false)
     setWon(false)
+    setKeepPlaying(false)
   }, [])
+
+  // Keys only move tiles while this window is frontmost and not minimized
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  useEffect(() => { activeRef.current = active }, [active])
 
   // Keyboard
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'ArrowLeft' || e.key === 'a') { handleMove('left'); e.preventDefault() }
-      if (e.key === 'ArrowRight' || e.key === 'd') { handleMove('right'); e.preventDefault() }
-      if (e.key === 'ArrowUp' || e.key === 'w') { handleMove('up'); e.preventDefault() }
-      if (e.key === 'ArrowDown' || e.key === 's') { handleMove('down'); e.preventDefault() }
+      if (!activeRef.current) return
+      // Don't hijack typing in other windows or browser shortcuts like Cmd+S / Cmd+A
+      const t = e.target
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (key === 'ArrowLeft' || key === 'a') { handleMove('left'); e.preventDefault() }
+      if (key === 'ArrowRight' || key === 'd') { handleMove('right'); e.preventDefault() }
+      if (key === 'ArrowUp' || key === 'w') { handleMove('up'); e.preventDefault() }
+      if (key === 'ArrowDown' || key === 's') { handleMove('down'); e.preventDefault() }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -174,7 +189,7 @@ export default function TwentyFortyEight() {
 
   return (
     <div
-      style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#faf8ef', fontFamily: '-apple-system, Arial, sans-serif' }}
+      style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#faf8ef', fontFamily: '-apple-system, Arial, sans-serif', touchAction: 'none' }}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
@@ -275,12 +290,12 @@ export default function TwentyFortyEight() {
         )}
 
         {/* Win overlay */}
-        {won && !gameOver && (
+        {won && !keepPlaying && !gameOver && (
           <div className="absolute inset-0 flex items-center justify-center rounded" style={{ background: 'rgba(237,194,46,0.5)' }}>
             <div className="text-center">
               <div style={{ fontSize: 24, fontWeight: 'bold', color: '#f9f6f2', marginBottom: 8 }}>You Win!</div>
               <button
-                onClick={() => setWon(false)}
+                onClick={() => setKeepPlaying(true)}
                 className="px-4 py-2 text-sm font-bold border-none cursor-pointer rounded"
                 style={{ background: '#8f7a66', color: '#f9f6f2' }}
               >

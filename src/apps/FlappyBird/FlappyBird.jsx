@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const GRAVITY = 0.4
 const FLAP = -6.5
@@ -10,12 +11,23 @@ const PIPE_SPEED = 2.2
 const PIPE_INTERVAL = 100
 const BIRD_SIZE = 20
 const BIRD_X = 60
+const GROUND_H = 30
+const STEP_MS = 1000 / 60
+
+// Keys typed into inputs in other windows should not flap the bird
+function isTypingTarget(el) {
+  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
+}
 
 export default function FlappyBird() {
   const canvasRef = useRef(null)
   const stateRef = useRef(null)
   const [screen, setScreen] = useState('start')
   const [finalScore, setFinalScore] = useState(0)
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  useEffect(() => { activeRef.current = active }, [active])
 
   const initGame = useCallback((canvas) => {
     return {
@@ -26,6 +38,7 @@ export default function FlappyBird() {
       pipeTimer: 0,
       score: 0,
       tick: 0,
+      over: false,
     }
   }, [])
 
@@ -56,7 +69,7 @@ export default function FlappyBird() {
 
     const update = () => {
       const s = stateRef.current
-      if (!s || screen !== 'playing') return
+      if (!s || s.over || screen !== 'playing') return
 
       s.tick++
 
@@ -70,7 +83,7 @@ export default function FlappyBird() {
       if (s.pipeTimer >= PIPE_INTERVAL) {
         s.pipeTimer = 0
         const minTop = 50
-        const maxTop = s.h - PIPE_GAP - 50
+        const maxTop = s.h - GROUND_H - PIPE_GAP - 50
         const topH = minTop + Math.random() * (maxTop - minTop)
         s.pipes.push({
           x: s.w + 10,
@@ -93,8 +106,9 @@ export default function FlappyBird() {
         if (s.pipes[i].x + PIPE_W < -10) s.pipes.splice(i, 1)
       }
 
-      // Collision — ground/ceiling
-      if (s.bird.y + BIRD_SIZE > s.h || s.bird.y < 0) {
+      // Collision with the ground strip or the ceiling
+      if (s.bird.y + BIRD_SIZE > s.h - GROUND_H || s.bird.y < 0) {
+        s.over = true
         submitScore('flappybird', s.score)
         setFinalScore(s.score)
         setScreen('gameover')
@@ -105,6 +119,7 @@ export default function FlappyBird() {
       for (const pipe of s.pipes) {
         if (BIRD_X + BIRD_SIZE > pipe.x && BIRD_X < pipe.x + PIPE_W) {
           if (s.bird.y < pipe.topH || s.bird.y + BIRD_SIZE > pipe.topH + PIPE_GAP) {
+            s.over = true
             submitScore('flappybird', s.score)
             setFinalScore(s.score)
             setScreen('gameover')
@@ -127,9 +142,9 @@ export default function FlappyBird() {
 
       // Ground
       ctx.fillStyle = '#DED895'
-      ctx.fillRect(0, h - 30, w, 30)
+      ctx.fillRect(0, h - GROUND_H, w, GROUND_H)
       ctx.fillStyle = '#D2C56C'
-      ctx.fillRect(0, h - 30, w, 4)
+      ctx.fillRect(0, h - GROUND_H, w, 4)
 
       if (!s) return
 
@@ -151,7 +166,7 @@ export default function FlappyBird() {
         // Bottom pipe
         const botY = pipe.topH + PIPE_GAP
         ctx.fillStyle = topGrd
-        ctx.fillRect(pipe.x, botY, PIPE_W, h - botY - 30)
+        ctx.fillRect(pipe.x, botY, PIPE_W, h - botY - GROUND_H)
         // Lip
         ctx.fillRect(pipe.x - 3, botY, PIPE_W + 6, 20)
         ctx.strokeRect(pipe.x - 3, botY, PIPE_W + 6, 20)
@@ -209,26 +224,53 @@ export default function FlappyBird() {
       ctx.fillText(s.score, w / 2, 50)
     }
 
-    const loop = () => {
-      update()
+    // Fixed 60Hz simulation step so 120Hz+ displays don't run the game at double speed
+    let last = performance.now()
+    let acc = 0
+    const loop = (now) => {
+      // Inactive: drop the elapsed time so the game holds still and resumes without a jump
+      if (!activeRef.current) { last = now; acc = 0 }
+      acc += Math.min(now - last, 250)
+      last = now
+      while (acc >= STEP_MS) { update(); acc -= STEP_MS }
       draw()
       raf = requestAnimationFrame(loop)
     }
 
     const onKey = (e) => {
-      if (e.key === ' ' || e.key === 'ArrowUp') { flap(); e.preventDefault() }
+      if (!activeRef.current || isTypingTarget(e.target)) return
+      if (e.key === ' ' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        if (!e.repeat) flap()
+      }
     }
+
+    // Keep the canvas bitmap matched to the window when it is resized or maximized
+    const ro = new ResizeObserver(() => {
+      const pw = canvas.parentElement.clientWidth
+      const ph = canvas.parentElement.clientHeight
+      if (!pw || !ph || (pw === canvas.width && ph === canvas.height)) return
+      canvas.width = pw
+      canvas.height = ph
+      const s = stateRef.current
+      if (s) { s.w = pw; s.h = ph }
+      draw()
+    })
+    ro.observe(canvas.parentElement)
 
     window.addEventListener('keydown', onKey)
     raf = requestAnimationFrame(loop)
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('keydown', onKey) }
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); window.removeEventListener('keydown', onKey) }
   }, [screen, initGame, flap])
 
   return (
     <div
-      style={{ position: 'absolute', inset: 0, background: '#4EC0CA' }}
-      onClick={flap}
-      onTouchStart={(e) => { e.preventDefault(); flap() }}
+      style={{ position: 'absolute', inset: 0, background: '#4EC0CA', touchAction: 'none' }}
+      onPointerDown={(e) => {
+        // One flap per tap or click; buttons and the name input handle themselves
+        if (e.button !== 0 || e.target.closest('button, input')) return
+        flap()
+      }}
     >
       <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />
 
@@ -239,8 +281,7 @@ export default function FlappyBird() {
             <div className="text-sm mb-1" style={{ color: 'rgba(255,255,255,0.8)' }}>Tap to flap</div>
             <div className="text-xs mb-4" style={{ color: 'rgba(255,255,255,0.5)' }}>Best: {getGameScore('flappybird').highScore || 0}</div>
             <button
-              onClick={(e) => { e.stopPropagation(); startGame() }}
-              onTouchStart={(e) => { e.stopPropagation() }}
+              onClick={startGame}
               className="px-5 py-2 text-sm font-bold cursor-pointer border-none rounded-full"
               style={{ background: '#F5C842', color: '#5A4008', boxShadow: '0 2px 6px rgba(0,0,0,0.3)' }}
             >

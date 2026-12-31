@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitWin, submitLoss, getGameScore } from '../../lib/highscores'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const HEALTH_MAX = 50
 const HIT_DAMAGE = 2
@@ -8,6 +9,14 @@ const PUNCH_COOLDOWN = 12
 const AI_PUNCH_CHANCE = 0.035
 const HEAD_POP_SPEED = 1.5
 const HEAD_POP_MAX = 60
+const STEP_MS = 1000 / 60 // fixed logic step so timing is the same on 60Hz and 120Hz screens
+const ROBOT_Y = 270
+
+// Key events aimed at a text field in another window are not game input
+function isTypingTarget(e) {
+  const t = e.target
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
+}
 
 const ROBOTS = {
   red: {
@@ -216,6 +225,10 @@ function drawRobot(ctx, robot, x, y, facing, tick) {
 export default function Fighter() {
   const canvasRef = useRef(null)
   const stateRef = useRef(null)
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  useEffect(() => { activeRef.current = active }, [active])
   const [screen, setScreen] = useState('start')
 
   const initRound = useCallback((canvas, keepRounds) => {
@@ -227,7 +240,7 @@ export default function Fighter() {
       p1.roundsWon = prev.p1.roundsWon
       p2.roundsWon = prev.p2.roundsWon
     }
-    const round = (keepRounds && prev ? Math.max(prev.p1.roundsWon, prev.p2.roundsWon) : 0) + 1
+    const round = (keepRounds && prev ? prev.p1.roundsWon + prev.p2.roundsWon : 0) + 1
     return { w, h, p1, p2, particles: [], tick: 0, roundOver: false, roundEndTimer: 0, message: `ROUND ${round}`, messageTimer: 50 }
   }, [])
 
@@ -249,6 +262,20 @@ export default function Fighter() {
 
     let raf
     let spacePressed = false
+    let stopped = false
+
+    // Keep the canvas buffer matched to the window so resizing does not stretch the picture
+    const fit = () => {
+      const p = canvas.parentElement
+      const w = p.clientWidth, h = p.clientHeight
+      if (!w || !h || (canvas.width === w && canvas.height === h)) return
+      canvas.width = w
+      canvas.height = h
+      const s = stateRef.current
+      if (s) { s.w = w; s.h = h }
+    }
+    const ro = new ResizeObserver(fit)
+    ro.observe(canvas.parentElement)
 
     const tryPunch = (robot) => {
       if (robot.cooldown > 0 || robot.stunTimer > 0 || robot.ko) return
@@ -260,7 +287,7 @@ export default function Fighter() {
 
     const update = () => {
       const s = stateRef.current
-      if (!s || screen !== 'playing') return
+      if (!s || screen !== 'playing' || stopped) return
       s.tick++
 
       if (s.messageTimer > 0) { s.messageTimer--; return }
@@ -273,6 +300,7 @@ export default function Fighter() {
         s.roundEndTimer--
         if (s.roundEndTimer <= 0) {
           if (s.p1.roundsWon >= 3 || s.p2.roundsWon >= 3) {
+            stopped = true
             if (s.p1.roundsWon >= 3) submitWin('fighter')
             else submitLoss('fighter')
             setScreen('gameover')
@@ -329,9 +357,9 @@ export default function Fighter() {
           for (let i = 0; i < 10; i++) {
             const ang = Math.random() * Math.PI * 2
             const spd = 2 + Math.random() * 4
-            s.particles.push({ x: mx, y: 190, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 10, color: '#FFD700' })
+            s.particles.push({ x: mx, y: ROBOT_Y + 12, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 10, color: '#FFD700' })
           }
-          s.particles.push({ x: mx, y: 160, vx: 0, vy: -1, life: 25, text: 'CLASH!', color: '#FFD700' })
+          s.particles.push({ x: mx, y: ROBOT_Y - 30, vx: 0, vy: -1, life: 25, text: 'CLASH!', color: '#FFD700' })
           return
         }
 
@@ -346,9 +374,9 @@ export default function Fighter() {
         for (let i = 0; i < 6; i++) {
           const ang = Math.random() * Math.PI * 2
           const spd = 1 + Math.random() * 3
-          s.particles.push({ x: hitX, y: 190, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 8, color: sparkColor })
+          s.particles.push({ x: hitX, y: ROBOT_Y + 12, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd, life: 8, color: sparkColor })
         }
-        s.particles.push({ x: hitX, y: 160, vx: 0, vy: -1.5, life: 25, text: 'HIT!', color: sparkColor })
+        s.particles.push({ x: hitX, y: ROBOT_Y - 30, vx: 0, vy: -1.5, life: 25, text: 'HIT!', color: sparkColor })
 
         if (defender.health <= 0) {
           defender.health = 0
@@ -363,7 +391,7 @@ export default function Fighter() {
           for (let i = 0; i < 20; i++) {
             const ang = Math.random() * Math.PI * 2
             const spd = 2 + Math.random() * 5
-            s.particles.push({ x: hitX, y: 180, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 2, life: 20, color: sparkColor })
+            s.particles.push({ x: hitX, y: ROBOT_Y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 2, life: 20, color: sparkColor })
           }
         }
       }
@@ -452,7 +480,7 @@ export default function Fighter() {
       // Robots — fixed positions, facing each other
       const p1X = cw / 2 - 60
       const p2X = cw / 2 + 60
-      const robotY = 270
+      const robotY = ROBOT_Y
 
       drawRobot(ctx, s.p1, p1X, robotY, 1, s.tick)
       drawRobot(ctx, s.p2, p2X, robotY, -1, s.tick)
@@ -535,9 +563,21 @@ export default function Fighter() {
       ctx.fillText('Tap SPACE to punch! Mash fast to win!', cw / 2, ch - 6)
     }
 
-    const loop = () => { update(); draw(); raf = requestAnimationFrame(loop) }
+    let last = 0, acc = 0
+    const loop = (t) => {
+      // Inactive: drop the elapsed time (and a held space) so the fight holds still and resumes without a jump
+      if (!activeRef.current) { last = t; acc = 0; spacePressed = false }
+      if (!last) last = t
+      acc += Math.min(t - last, 100) // clamp so a background tab does not fast-forward
+      last = t
+      while (acc >= STEP_MS) { update(); acc -= STEP_MS }
+      draw()
+      raf = requestAnimationFrame(loop)
+    }
 
     const onKey = (e) => {
+      if (e.type === 'keyup' && e.key === ' ') { spacePressed = false; return }
+      if (!activeRef.current || isTypingTarget(e)) return
       if (e.key === ' ') e.preventDefault()
       if (e.type === 'keydown' && e.key === ' ' && !spacePressed) {
         spacePressed = true
@@ -546,15 +586,12 @@ export default function Fighter() {
           tryPunch(s.p1)
         }
       }
-      if (e.type === 'keyup' && e.key === ' ') {
-        spacePressed = false
-      }
     }
 
     window.addEventListener('keydown', onKey)
     window.addEventListener('keyup', onKey)
     raf = requestAnimationFrame(loop)
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKey) }
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKey) }
   }, [screen, initRound])
 
   const s = stateRef.current
@@ -589,7 +626,7 @@ export default function Fighter() {
                   <div className="text-lg font-bold mb-3" style={{ color: '#FFD700' }}>ROBOTS</div>
                   <div className="text-xs mb-1" style={{ color: '#FF4444' }}>RED ROCKER <span style={{ color: '#666' }}>vs</span> <span style={{ color: '#4488FF' }}>BLUE BOMBER</span></div>
                   <div className="text-sm mt-3 mb-1" style={{ color: '#ccc' }}>Tap SPACEBAR to punch!</div>
-                  <div className="text-xs mb-3" style={{ color: '#666' }}>Mash fast — knock their block off!</div>
+                  <div className="text-xs mb-3" style={{ color: '#666' }}>Mash fast, knock their block off!</div>
                   <div className="text-xs mb-1" style={{ color: '#555' }}>Best of 5 rounds</div>
                   <div className="text-xs mb-3" style={{ color: '#555' }}>
                     Record: {getGameScore('fighter').wins || 0}W - {getGameScore('fighter').losses || 0}L

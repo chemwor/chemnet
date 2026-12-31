@@ -117,6 +117,8 @@ export function DesktopShell({ windowManager }) {
   const [showOffscreenToast, setShowOffscreenToast] = useState(false)
 
   const handleContextMenu = useCallback((e) => {
+    // Right-clicks inside a window belong to that app, not the desktop.
+    if (e.target.closest('[data-window]')) return
     e.preventDefault()
     setContextMenu({ x: e.clientX, y: e.clientY })
     recordDiscovery('right-click-desktop')
@@ -134,6 +136,8 @@ export function DesktopShell({ windowManager }) {
     }).filter(w => w.app),
     [windows]
   )
+  // The frontmost visible window; only it counts as focused for keyboard input.
+  const topZ = Math.max(-1, ...windows.filter(w => !w.minimized).map(w => w.zIndex))
 
   return (
     <div className="flex flex-col w-full h-full" style={themeVars}>
@@ -168,11 +172,13 @@ export function DesktopShell({ windowManager }) {
         <AnimatePresence>
           {windowsWithMeta.map(w => {
             const AppComponent = getLazyComponent(w.app)
+            const focused = w.zIndex === topZ
 
             return (
               <WindowFrame
                 key={w.id}
                 windowState={w}
+                focused={focused}
                 app={{ ...w.app, label: labelFor(w.app) }}
                 onClose={() => closeApp(w.id)}
                 onMinimize={() => minimizeApp(w.id)}

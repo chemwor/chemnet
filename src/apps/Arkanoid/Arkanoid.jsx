@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const PADDLE_W = 64
 const PADDLE_H = 10
@@ -30,6 +31,13 @@ const POWERUP_LABELS = { wide: 'W', multi: 'M', slow: 'S', life: '♥' }
 const POWERUP_CHANCE = 0.12
 const POWERUP_SPEED = 2
 const POWERUP_R = 8
+const STEP_MS = 1000 / 60 // fixed physics step so speed is the same on 60Hz and 120Hz screens
+
+// Key events aimed at a text field (another window, the score name box) are not game input
+function isTypingTarget(e) {
+  const t = e.target
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
+}
 
 function createBricks(canvasW, level) {
   const bricks = []
@@ -59,8 +67,16 @@ export default function Arkanoid() {
   const canvasRef = useRef(null)
   const stateRef = useRef(null)
   const keysRef = useRef({})
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  useEffect(() => {
+    activeRef.current = active
+    if (!active) keysRef.current = {}
+  }, [active])
   const [screen, setScreen] = useState('start')
   const hudRef = useRef({ score: 0, lives: 3, level: 1 })
+  const touchRef = useRef(null)
 
   const initState = useCallback((canvas, keepScore) => {
     const w = canvas.width
@@ -100,6 +116,29 @@ export default function Arkanoid() {
     canvas.height = canvas.parentElement.clientHeight
 
     let raf
+    let stopped = false
+
+    // Keep the canvas buffer matched to the window so resizing does not stretch the picture
+    const fit = () => {
+      const p = canvas.parentElement
+      const w = p.clientWidth, h = p.clientHeight
+      if (!w || !h || (canvas.width === w && canvas.height === h)) return
+      canvas.width = w
+      canvas.height = h
+      const s = stateRef.current
+      if (!s) return
+      const dx = (w - s.w) / 2
+      for (const b of s.bricks) b.x += dx
+      for (const b of s.balls) b.x = Math.max(BALL_R, Math.min(w - BALL_R, b.x + dx))
+      for (const pu of s.powerups) pu.x += dx
+      for (const pt of s.particles) pt.x += dx
+      s.paddle.y = h - 30
+      s.paddle.x = Math.max(s.paddle.w / 2, Math.min(w - s.paddle.w / 2, s.paddle.x + dx))
+      s.w = w
+      s.h = h
+    }
+    const ro = new ResizeObserver(fit)
+    ro.observe(canvas.parentElement)
 
     const addParticles = (x, y, color, count) => {
       const s = stateRef.current
@@ -119,7 +158,7 @@ export default function Arkanoid() {
 
     const update = () => {
       const s = stateRef.current
-      if (!s || screen !== 'playing') return
+      if (!s || screen !== 'playing' || stopped) return
       const { w, h, paddle, balls } = s
 
       // Paddle movement
@@ -130,10 +169,11 @@ export default function Arkanoid() {
         paddle.x = Math.min(w - paddle.w / 2, paddle.x + PADDLE_SPEED)
       }
 
-      // Launch ball
-      if (keysRef.current[' '] && balls.length > 0 && balls[0].stuck) {
+      // Launch ball (space, or a tap on touch screens)
+      if ((keysRef.current[' '] || keysRef.current.tapLaunch) && balls.length > 0 && balls[0].stuck) {
         launchBall(balls[0])
       }
+      keysRef.current.tapLaunch = false
 
       // Wide paddle timer
       if (s.wideTimer > 0) {
@@ -189,11 +229,12 @@ export default function Arkanoid() {
             const overlapBottom = by + bh - (ball.y - BALL_R)
             const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom)
 
-            if (minOverlap === overlapTop || minOverlap === overlapBottom) {
-              ball.vy *= -1
-            } else {
-              ball.vx *= -1
-            }
+            // Always bounce away from the brick, so a ball still overlapping a
+            // 2-hit brick next frame cannot flip back into it and double-hit
+            if (minOverlap === overlapTop) ball.vy = -Math.abs(ball.vy)
+            else if (minOverlap === overlapBottom) ball.vy = Math.abs(ball.vy)
+            else if (minOverlap === overlapLeft) ball.vx = -Math.abs(ball.vx)
+            else ball.vx = Math.abs(ball.vx)
 
             brick.hits--
             if (brick.hits <= 0) {
@@ -227,6 +268,7 @@ export default function Arkanoid() {
         s.lives--
         hudRef.current.lives = s.lives
         if (s.lives <= 0) {
+          stopped = true
           submitScore('arkanoid', hudRef.current.score)
           setScreen('gameover')
           return
@@ -425,7 +467,7 @@ export default function Arkanoid() {
         ctx.fillStyle = 'rgba(255,255,255,0.4)'
         ctx.font = '11px monospace'
         ctx.textAlign = 'center'
-        ctx.fillText('SPACE to launch', cw / 2, ch / 2)
+        ctx.fillText('SPACE or TAP to launch', cw / 2, ch / 2)
       }
 
       // Wide paddle timer indicator
@@ -436,22 +478,74 @@ export default function Arkanoid() {
       }
     }
 
-    const loop = () => { update(); draw(); raf = requestAnimationFrame(loop) }
+    let last = 0, acc = 0
+    const loop = (t) => {
+      // Inactive: drop the elapsed time so the game holds still and resumes without a jump
+      if (!activeRef.current) { last = t; acc = 0 }
+      if (!last) last = t
+      acc += Math.min(t - last, 100) // clamp so a background tab does not fast-forward
+      last = t
+      while (acc >= STEP_MS) { update(); acc -= STEP_MS }
+      draw()
+      raf = requestAnimationFrame(loop)
+    }
 
     const onKey = (e) => {
-      if (['ArrowLeft', 'ArrowRight', ' ', 'a', 'd'].includes(e.key)) e.preventDefault()
-      keysRef.current[e.key] = e.type === 'keydown'
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (e.type === 'keyup') { keysRef.current[key] = false; return }
+      if (!activeRef.current || isTypingTarget(e)) return
+      if (['ArrowLeft', 'ArrowRight', ' ', 'a', 'd'].includes(key)) e.preventDefault()
+      keysRef.current[key] = true
+      // Latch the launch so a quick tap between physics steps is not missed
+      if (key === ' ') keysRef.current.tapLaunch = true
     }
+    const onBlur = () => { keysRef.current = {} }
 
     window.addEventListener('keydown', onKey)
     window.addEventListener('keyup', onKey)
+    window.addEventListener('blur', onBlur)
     raf = requestAnimationFrame(loop)
-    return () => { cancelAnimationFrame(raf); window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKey) }
+    return () => {
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKey)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [screen, initState])
+
+  // Touch: drag anywhere to slide the paddle, tap to launch
+  const handleTouchStart = (e) => {
+    const t = e.touches[0]
+    touchRef.current = { x: t.clientX, startX: t.clientX, startY: t.clientY, time: Date.now() }
+  }
+  const handleTouchMove = (e) => {
+    const s = stateRef.current
+    const t = e.touches[0]
+    if (!s || !touchRef.current || screen !== 'playing') return
+    const dx = t.clientX - touchRef.current.x
+    touchRef.current.x = t.clientX
+    s.paddle.x = Math.max(s.paddle.w / 2, Math.min(s.w - s.paddle.w / 2, s.paddle.x + dx))
+  }
+  const handleTouchEnd = (e) => {
+    const start = touchRef.current
+    touchRef.current = null
+    if (!start || screen !== 'playing') return
+    const t = e.changedTouches[0]
+    if (Math.abs(t.clientX - start.startX) < 12 && Math.abs(t.clientY - start.startY) < 12 && Date.now() - start.time < 300) {
+      keysRef.current.tapLaunch = true
+    }
+  }
 
   return (
     <div className="flex flex-col h-full" style={{ background: '#000' }}>
-      <div className="relative flex-1" style={{ minHeight: 0 }}>
+      <div
+        className="relative flex-1"
+        style={{ minHeight: 0, touchAction: 'none' }}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+      >
         <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
 
         {screen === 'start' && (
@@ -460,6 +554,7 @@ export default function Arkanoid() {
               <div className="text-2xl font-bold mb-2" style={{ color: '#fff' }}>ARKANOID</div>
               <div className="text-xs mb-1" style={{ color: '#888' }}>← → or A/D to move</div>
               <div className="text-xs mb-1" style={{ color: '#888' }}>SPACE to launch ball</div>
+              <div className="text-xs mb-1" style={{ color: '#888' }}>Touch: drag to move, tap to launch</div>
               <div className="text-xs mb-3" style={{ color: '#555' }}>Hi-Score: {getGameScore('arkanoid').highScore || 0}</div>
               <div className="flex gap-3 justify-center mb-4 text-xs" style={{ color: '#666' }}>
                 <span><span style={{ color: '#00CCFF' }}>W</span>ide</span>

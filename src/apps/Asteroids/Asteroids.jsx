@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const SHIP_SIZE = 14
 const TURN_SPEED = 0.07
@@ -13,6 +14,23 @@ const ASTEROID_SPEED = 1.2
 const ASTEROID_SIZES = { large: 30, medium: 16, small: 8 }
 const ASTEROID_POINTS = { large: 20, medium: 50, small: 100 }
 const INVULN_TIME = 120 // frames of invulnerability after respawn
+const TOUCH_FIRE_RATE = 12 // frames between shots while the touch fire button is held
+const GAME_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'w', 'a', 's', 'd']
+
+function isTypingTarget(t) {
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
+}
+
+function shoot(s) {
+  if (s.bullets.length >= MAX_BULLETS) return
+  s.bullets.push({
+    x: s.ship.x + Math.cos(s.ship.angle) * SHIP_SIZE,
+    y: s.ship.y + Math.sin(s.ship.angle) * SHIP_SIZE,
+    vx: Math.cos(s.ship.angle) * BULLET_SPEED + s.ship.vx * 0.5,
+    vy: Math.sin(s.ship.angle) * BULLET_SPEED + s.ship.vy * 0.5,
+    life: BULLET_LIFE,
+  })
+}
 
 function randomAsteroid(w, h, size, avoidX, avoidY) {
   let x, y
@@ -44,9 +62,10 @@ function randomAsteroid(w, h, size, avoidX, avoidY) {
   }
 }
 
-function wrap(val, max) {
-  if (val < -50) return max + 50
-  if (val > max + 50) return -50
+// Wrap around the edges once the object is fully off screen (margin = its radius)
+function wrap(val, max, margin = 0) {
+  if (val < -margin) return max + margin
+  if (val > max + margin) return -margin
   return val
 }
 
@@ -54,6 +73,10 @@ export default function Asteroids() {
   const canvasRef = useRef(null)
   const stateRef = useRef(null)
   const keysRef = useRef({})
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  const [touchUI] = useState(() => typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches)
   const [hud, setHud] = useState({ score: 0, lives: 3 })
   const [screen, setScreen] = useState('start') // start | playing | gameover
 
@@ -73,6 +96,8 @@ export default function Asteroids() {
       score: keepScore ? stateRef.current?.score ?? 0 : 0,
       lives: keepScore ? stateRef.current?.lives ?? 3 : 3,
       level: keepScore ? (stateRef.current?.level ?? 1) + 1 : 1,
+      fireCooldown: 0,
+      over: false,
     }
   }, [])
 
@@ -86,18 +111,41 @@ export default function Asteroids() {
     setHud({ score: 0, lives: 3 })
   }, [initState])
 
+  // Held keys are dropped when the window goes inactive or the browser loses focus
+  useEffect(() => {
+    activeRef.current = active
+    if (!active) keysRef.current = {}
+  }, [active])
+  useEffect(() => {
+    const onBlur = () => { keysRef.current = {} }
+    window.addEventListener('blur', onBlur)
+    return () => window.removeEventListener('blur', onBlur)
+  }, [])
+
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
-    canvas.width = canvas.parentElement.clientWidth
-    canvas.height = canvas.parentElement.clientHeight
+
+    // Keep the canvas bitmap and play field matched to the window size
+    const fit = () => {
+      const w = canvas.parentElement.clientWidth
+      const h = canvas.parentElement.clientHeight
+      if (!w || !h) return
+      canvas.width = w
+      canvas.height = h
+      const s = stateRef.current
+      if (s) { s.w = w; s.h = h }
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(canvas.parentElement)
 
     let raf
 
     const update = () => {
       const s = stateRef.current
-      if (!s || screen !== 'playing') return
+      if (!s || s.over || screen !== 'playing') return
       const { w, h, ship, bullets, asteroids, particles } = s
 
       // Ship rotation
@@ -122,11 +170,18 @@ export default function Asteroids() {
         }
       }
 
+      // Held touch fire button
+      if (s.fireCooldown > 0) s.fireCooldown--
+      if (keysRef.current.fire && s.fireCooldown === 0) {
+        shoot(s)
+        s.fireCooldown = TOUCH_FIRE_RATE
+      }
+
       // Friction
       ship.vx *= FRICTION
       ship.vy *= FRICTION
-      ship.x = wrap(ship.x + ship.vx, w)
-      ship.y = wrap(ship.y + ship.vy, h)
+      ship.x = wrap(ship.x + ship.vx, w, SHIP_SIZE)
+      ship.y = wrap(ship.y + ship.vy, h, SHIP_SIZE)
       if (ship.invuln > 0) ship.invuln--
 
       // Bullets
@@ -149,8 +204,8 @@ export default function Asteroids() {
 
       // Asteroid rotation & movement
       for (const a of asteroids) {
-        a.x = wrap(a.x + a.vx, w)
-        a.y = wrap(a.y + a.vy, h)
+        a.x = wrap(a.x + a.vx, w, a.r)
+        a.y = wrap(a.y + a.vy, h, a.r)
         a.rot += a.rotSpeed
       }
 
@@ -217,6 +272,7 @@ export default function Asteroids() {
             }
 
             if (s.lives <= 0) {
+              s.over = true
               submitScore('asteroids', s.score)
               setScreen('gameover')
               return
@@ -346,29 +402,24 @@ export default function Asteroids() {
     }
 
     const loop = () => {
-      update()
+      if (activeRef.current) update()
       draw()
       raf = requestAnimationFrame(loop)
     }
 
     const onKey = (e) => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'w', 'a', 's', 'd'].includes(e.key)) {
-        e.preventDefault()
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (e.type === 'keyup') {
+        keysRef.current[key] = false
+        return
       }
-      keysRef.current[e.key] = e.type === 'keydown'
+      if (!activeRef.current || isTypingTarget(e.target)) return
+      if (GAME_KEYS.includes(key)) e.preventDefault()
+      keysRef.current[key] = true
 
       // Shoot on space keydown
-      if (e.type === 'keydown' && e.key === ' ' && stateRef.current && screen === 'playing') {
-        const s = stateRef.current
-        if (s.bullets.length < MAX_BULLETS) {
-          s.bullets.push({
-            x: s.ship.x + Math.cos(s.ship.angle) * SHIP_SIZE,
-            y: s.ship.y + Math.sin(s.ship.angle) * SHIP_SIZE,
-            vx: Math.cos(s.ship.angle) * BULLET_SPEED + s.ship.vx * 0.5,
-            vy: Math.sin(s.ship.angle) * BULLET_SPEED + s.ship.vy * 0.5,
-            life: BULLET_LIFE,
-          })
-        }
+      if (key === ' ' && stateRef.current && !stateRef.current.over && screen === 'playing') {
+        shoot(stateRef.current)
       }
     }
 
@@ -378,15 +429,43 @@ export default function Asteroids() {
 
     return () => {
       cancelAnimationFrame(raf)
+      ro.disconnect()
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keyup', onKey)
     }
   }, [screen, initState])
 
+  // On-screen buttons for touch devices: hold to rotate / thrust / fire
+  const holdProps = (key) => ({
+    onPointerDown: (e) => { e.preventDefault(); keysRef.current[key] = true },
+    onPointerUp: () => { keysRef.current[key] = false },
+    onPointerCancel: () => { keysRef.current[key] = false },
+    onPointerLeave: () => { keysRef.current[key] = false },
+    onContextMenu: (e) => e.preventDefault(),
+  })
+  const padBtn = {
+    width: 64, height: 64, borderRadius: 32, border: '2px solid rgba(240,235,225,0.35)',
+    background: 'rgba(240,235,225,0.08)', color: '#F0EBE1', fontFamily: 'monospace',
+    fontSize: 22, fontWeight: 'bold', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none',
+  }
+
   return (
     <div className="flex flex-col h-full" style={{ background: '#000' }}>
-      <div className="relative flex-1" style={{ minHeight: 0 }}>
+      <div className="relative flex-1" style={{ minHeight: 0, touchAction: 'none' }}>
         <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
+
+        {touchUI && screen === 'playing' && (
+          <div className="absolute left-0 right-0 flex justify-between items-end px-4" style={{ bottom: 16, zIndex: 3, pointerEvents: 'none' }}>
+            <div className="flex gap-3" style={{ pointerEvents: 'auto' }}>
+              <button aria-label="Rotate left" style={padBtn} {...holdProps('ArrowLeft')}>◀</button>
+              <button aria-label="Rotate right" style={padBtn} {...holdProps('ArrowRight')}>▶</button>
+            </div>
+            <div className="flex gap-3" style={{ pointerEvents: 'auto' }}>
+              <button aria-label="Thrust" style={padBtn} {...holdProps('ArrowUp')}>▲</button>
+              <button aria-label="Fire" style={{ ...padBtn, color: '#FF6B35', borderColor: 'rgba(255,107,53,0.6)', fontSize: 13 }} {...holdProps('fire')}>FIRE</button>
+            </div>
+          </div>
+        )}
 
         {screen === 'start' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center" style={{ zIndex: 2 }}>
@@ -395,7 +474,7 @@ export default function Asteroids() {
                 ASTEROIDS
               </div>
               <div className="text-xs mb-1" style={{ color: '#666' }}>
-                ← → rotate &middot; ↑ thrust &middot; SPACE shoot
+                {touchUI ? 'Hold the buttons to rotate, thrust and fire' : <>← → rotate &middot; ↑ thrust &middot; SPACE shoot</>}
               </div>
               <div className="text-xs mb-4" style={{ color: '#555' }}>
                 Hi-Score: {getGameScore('asteroids').highScore || 0}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const COLS = 10
 const ROWS = 20
@@ -62,6 +63,13 @@ function clearLines(board) {
 }
 
 const LINE_POINTS = [0, 100, 300, 500, 800]
+const KICKS = [0, -1, 1, -2, 2] // the I piece needs a 2-cell kick to rotate against a wall
+
+// Key events aimed at a text field (another window, the score name box) are not game input
+function isTypingTarget(e) {
+  const t = e.target
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
+}
 
 export default function Tetris() {
   const canvasRef = useRef(null)
@@ -70,6 +78,10 @@ export default function Tetris() {
   const [hud, setHud] = useState({ score: 0, level: 1, lines: 0 })
   const touchStart = useRef(null)
   const lastTap = useRef(0)
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  useEffect(() => { activeRef.current = active }, [active])
 
   const startGame = useCallback(() => {
     stateRef.current = {
@@ -119,9 +131,18 @@ export default function Tetris() {
     const rotatePiece = () => {
       const s = stateRef.current; if (!s) return
       const rotated = { ...s.current, shape: rotate(s.current.shape) }
-      if (!collides(s.board, rotated, 0, 0)) s.current.shape = rotated.shape
-      else if (!collides(s.board, rotated, -1, 0)) { s.current.shape = rotated.shape; s.current.x-- }
-      else if (!collides(s.board, rotated, 1, 0)) { s.current.shape = rotated.shape; s.current.x++ }
+      const kick = KICKS.find(dx => !collides(s.board, rotated, dx, 0))
+      if (kick === undefined) return
+      s.lastRotate = { piece: s.current, shape: s.current.shape, x: s.current.x }
+      s.current.shape = rotated.shape
+      s.current.x += kick
+    }
+    // Double-tap starts with a tap, which rotated the piece; put it back before hard dropping
+    const undoRotate = () => {
+      const s = stateRef.current; if (!s || !s.lastRotate || s.lastRotate.piece !== s.current) return
+      const prev = { ...s.current, shape: s.lastRotate.shape, x: s.lastRotate.x }
+      if (!collides(s.board, prev, 0, 0)) { s.current.shape = prev.shape; s.current.x = prev.x }
+      s.lastRotate = null
     }
     const hardDrop = () => {
       const s = stateRef.current; if (!s) return
@@ -131,7 +152,9 @@ export default function Tetris() {
 
     const update = (timestamp) => {
       const s = stateRef.current
-      if (s && screen === 'playing') {
+      // Inactive: hold still, and restart the clock on resume so there is no jump
+      if (s && screen === 'playing' && !activeRef.current) s.lastTime = 0
+      else if (s && screen === 'playing') {
         if (!s.lastTime) s.lastTime = timestamp
         s.elapsed += timestamp - s.lastTime
         s.lastTime = timestamp
@@ -220,16 +243,17 @@ export default function Tetris() {
     }
 
     const onKey = (e) => {
-      if (screen !== 'playing') return
-      if (e.key === 'ArrowLeft' || e.key === 'a') { moveLeft(); e.preventDefault() }
-      if (e.key === 'ArrowRight' || e.key === 'd') { moveRight(); e.preventDefault() }
-      if (e.key === 'ArrowDown' || e.key === 's') { drop(); e.preventDefault() }
-      if (e.key === 'ArrowUp' || e.key === 'w') { rotatePiece(); e.preventDefault() }
-      if (e.key === ' ') { hardDrop(); e.preventDefault() }
+      if (!activeRef.current || screen !== 'playing' || isTypingTarget(e)) return
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (key === 'ArrowLeft' || key === 'a') { moveLeft(); e.preventDefault() }
+      if (key === 'ArrowRight' || key === 'd') { moveRight(); e.preventDefault() }
+      if (key === 'ArrowDown' || key === 's') { drop(); e.preventDefault() }
+      if (key === 'ArrowUp' || key === 'w') { rotatePiece(); e.preventDefault() }
+      if (key === ' ') { hardDrop(); e.preventDefault() }
     }
 
     // Store move functions for touch
-    canvas._controls = { moveLeft, moveRight, drop, rotatePiece, hardDrop }
+    canvas._controls = { moveLeft, moveRight, drop, rotatePiece, undoRotate, hardDrop }
 
     window.addEventListener('keydown', onKey)
     raf = requestAnimationFrame(update)
@@ -251,11 +275,15 @@ export default function Tetris() {
     if (Math.abs(dx) < 15 && Math.abs(dy) < 15 && dt < 300) {
       // Tap — check for double tap
       const now = Date.now()
-      if (now - lastTap.current < 300) { controls.hardDrop(); lastTap.current = 0 }
+      if (now - lastTap.current < 300) { controls.undoRotate(); controls.hardDrop(); lastTap.current = 0 }
       else { controls.rotatePiece(); lastTap.current = now }
     } else if (Math.abs(dx) > Math.abs(dy)) {
-      if (dx > 25) controls.moveRight()
-      else if (dx < -25) controls.moveLeft()
+      // Longer swipes move further: one column per 30px
+      const steps = Math.floor(Math.abs(dx) / 30)
+      for (let i = 0; i < steps; i++) {
+        if (dx > 0) controls.moveRight()
+        else controls.moveLeft()
+      }
     } else if (dy > 25) {
       controls.drop()
     }
@@ -264,7 +292,7 @@ export default function Tetris() {
 
   return (
     <div
-      style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#111' }}
+      style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#111', touchAction: 'none' }}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >

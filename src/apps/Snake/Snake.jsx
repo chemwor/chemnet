@@ -1,12 +1,35 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const CELL = 16
 const COLS = 20
 const ROWS = 20
 const TICK_INIT = 120
 const TICK_MIN = 60
+const KEY_DIRS = {
+  ArrowUp: { x: 0, y: -1 }, w: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 }, s: { x: 0, y: 1 },
+  ArrowLeft: { x: -1, y: 0 }, a: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 }, d: { x: 1, y: 0 },
+}
+
+// Key events aimed at a text field (another window, the score name box) are not game input
+function isTypingTarget(e) {
+  const t = e.target
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
+}
+
+// Queue a turn (up to 2 ahead) so quick presses within one tick are not lost.
+// Each turn is checked against the last queued direction, so the snake can never reverse into itself.
+function queueDir(s, d) {
+  const last = s.queue.length ? s.queue[s.queue.length - 1] : s.dir
+  if (s.queue.length >= 2) return
+  if (d.x === -last.x && d.y === -last.y) return
+  if (d.x === last.x && d.y === last.y) return
+  s.queue.push(d)
+}
 
 export default function Snake() {
   const canvasRef = useRef(null)
@@ -14,13 +37,17 @@ export default function Snake() {
   const [screen, setScreen] = useState('start')
   const [score, setScore] = useState(0)
   const touchStart = useRef(null)
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  useEffect(() => { activeRef.current = active }, [active])
 
   const initGame = useCallback(() => {
     const mid = Math.floor(ROWS / 2)
     return {
       snake: [{ x: 5, y: mid }, { x: 4, y: mid }, { x: 3, y: mid }],
       dir: { x: 1, y: 0 },
-      nextDir: { x: 1, y: 0 },
+      queue: [],
       food: spawnFood([{ x: 5, y: mid }, { x: 4, y: mid }, { x: 3, y: mid }]),
       score: 0,
       tick: TICK_INIT,
@@ -47,6 +74,8 @@ export default function Snake() {
     const update = (timestamp) => {
       const s = stateRef.current
       if (!s || screen !== 'playing') { draw(); raf = requestAnimationFrame(update); return }
+      // Inactive: hold still, and restart the clock on resume so there is no jump
+      if (!activeRef.current) { s.lastTime = 0; draw(); raf = requestAnimationFrame(update); return }
 
       if (!s.lastTime) s.lastTime = timestamp
       s.elapsed += timestamp - s.lastTime
@@ -56,7 +85,7 @@ export default function Snake() {
       s.elapsed = 0
 
       // Apply buffered direction
-      s.dir = s.nextDir
+      if (s.queue.length) s.dir = s.queue.shift()
 
       // Move head
       const head = { x: s.snake[0].x + s.dir.x, y: s.snake[0].y + s.dir.y }
@@ -70,8 +99,10 @@ export default function Snake() {
         return
       }
 
-      // Self collision
-      if (s.snake.some(seg => seg.x === head.x && seg.y === head.y)) {
+      // Self collision (the tail moves out of the way this tick unless we are eating)
+      const eating = head.x === s.food.x && head.y === s.food.y
+      const body = eating ? s.snake : s.snake.slice(0, -1)
+      if (body.some(seg => seg.x === head.x && seg.y === head.y)) {
         submitScore('snake', s.score)
         setScreen('gameover')
         draw()
@@ -82,7 +113,7 @@ export default function Snake() {
       s.snake.unshift(head)
 
       // Eat food
-      if (head.x === s.food.x && head.y === s.food.y) {
+      if (eating) {
         s.score += 10
         setScore(s.score)
         s.food = spawnFood(s.snake)
@@ -150,12 +181,10 @@ export default function Snake() {
     }
 
     const onKey = (e) => {
-      if (!stateRef.current || screen !== 'playing') return
-      const s = stateRef.current
-      if (e.key === 'ArrowUp' || e.key === 'w') { if (s.dir.y !== 1) s.nextDir = { x: 0, y: -1 } }
-      if (e.key === 'ArrowDown' || e.key === 's') { if (s.dir.y !== -1) s.nextDir = { x: 0, y: 1 } }
-      if (e.key === 'ArrowLeft' || e.key === 'a') { if (s.dir.x !== 1) s.nextDir = { x: -1, y: 0 } }
-      if (e.key === 'ArrowRight' || e.key === 'd') { if (s.dir.x !== -1) s.nextDir = { x: 1, y: 0 } }
+      if (!activeRef.current || !stateRef.current || screen !== 'playing' || isTypingTarget(e)) return
+      const d = KEY_DIRS[e.key.length === 1 ? e.key.toLowerCase() : e.key]
+      if (!d) return
+      queueDir(stateRef.current, d)
       e.preventDefault()
     }
 
@@ -172,18 +201,18 @@ export default function Snake() {
     const dy = e.changedTouches[0].clientY - touchStart.current.y
     const s = stateRef.current
     if (Math.abs(dx) > Math.abs(dy)) {
-      if (dx > 20 && s.dir.x !== -1) s.nextDir = { x: 1, y: 0 }
-      if (dx < -20 && s.dir.x !== 1) s.nextDir = { x: -1, y: 0 }
+      if (dx > 20) queueDir(s, { x: 1, y: 0 })
+      if (dx < -20) queueDir(s, { x: -1, y: 0 })
     } else {
-      if (dy > 20 && s.dir.y !== -1) s.nextDir = { x: 0, y: 1 }
-      if (dy < -20 && s.dir.y !== 1) s.nextDir = { x: 0, y: -1 }
+      if (dy > 20) queueDir(s, { x: 0, y: 1 })
+      if (dy < -20) queueDir(s, { x: 0, y: -1 })
     }
     touchStart.current = null
   }
 
   return (
     <div
-      style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', background: '#0a2a0a', alignItems: 'center', justifyContent: 'center' }}
+      style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', background: '#0a2a0a', alignItems: 'center', justifyContent: 'center', touchAction: 'none' }}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >

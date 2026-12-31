@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 // ── Map: 0=empty, 1=wall, 2=dot, 3=power pellet, 4=ghost house ──
 const MAP_TEMPLATE = [
@@ -37,6 +38,12 @@ const DIRS = {
 }
 
 const GHOST_COLORS = ['#FF0000', '#FFB8FF', '#00FFFF', '#FFB852']
+const GAME_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd']
+const SWIPE_MIN = 18 // px of finger travel before a swipe turns Pac-Man
+
+function isTypingTarget(t) {
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
+}
 
 function parseMap() {
   return MAP_TEMPLATE.map(row => row.split('').map(Number))
@@ -48,12 +55,6 @@ function countDots(map) {
   return n
 }
 
-function findStart(map, val) {
-  for (let r = 0; r < ROWS; r++)
-    for (let c = 0; c < COLS; c++)
-      if (map[r][c] === val) return { x: c, y: r }
-  return null
-}
 
 function canMove(map, x, y) {
   if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return true // tunnel
@@ -106,9 +107,31 @@ function ghostAI(ghost, pacman, map) {
 export default function Pacman() {
   const canvasRef = useRef(null)
   const stateRef = useRef(null)
-  const keysRef = useRef({})
+  const rootRef = useRef(null)
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  const swipeRef = useRef(null)
   const [hud, setHud] = useState({ score: 0, lives: 3 })
   const [screen, setScreen] = useState('start')
+  const [scale, setScale] = useState(1)
+
+  // Scale the fixed-size board to fit the window / phone screen
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const fit = () => {
+      const w = el.clientWidth
+      const h = el.clientHeight
+      if (w && h) setScale(Math.min(w / W, h / H))
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  useEffect(() => { activeRef.current = active }, [active])
 
   const initState = useCallback(() => {
     const map = parseMap()
@@ -122,7 +145,7 @@ export default function Pacman() {
       released: i === 0, releaseTimer: i * 120,
     }))
 
-    return { map, pacman, ghosts, score: 0, lives: 3, totalDots, dotsEaten: 0, powerTimer: 0, tick: 0, moveTimer: 0, ghostMoveTimer: 0 }
+    return { map, pacman, ghosts, score: 0, lives: 3, totalDots, dotsEaten: 0, powerTimer: 0, tick: 0, moveTimer: 0, ghostMoveTimer: 0, over: false }
   }, [])
 
   const startGame = useCallback(() => {
@@ -142,8 +165,11 @@ export default function Pacman() {
 
     const update = () => {
       const s = stateRef.current
-      if (!s || screen !== 'playing') return
+      if (!s || s.over || screen !== 'playing') return
       s.tick++
+      const p = s.pacman
+      const prevP = { x: p.x, y: p.y }
+      const prevG = s.ghosts.map(g => ({ x: g.x, y: g.y }))
 
       // Release ghosts over time
       for (const g of s.ghosts) {
@@ -157,7 +183,6 @@ export default function Pacman() {
       s.moveTimer++
       if (s.moveTimer >= 12) {
         s.moveTimer = 0
-        const p = s.pacman
 
         // Try next direction first
         if (p.nextDir) {
@@ -234,17 +259,17 @@ export default function Pacman() {
         }
       }
 
-      // Collision with ghosts
-      const p = s.pacman
+      // Collision with ghosts (same cell, or swapped cells this frame so they passed through each other)
       for (let i = 0; i < s.ghosts.length; i++) {
         const g = s.ghosts[i]
         if (!g.released) continue
-        if (g.x === p.x && g.y === p.y) {
+        const swapped = g.x === prevP.x && g.y === prevP.y && prevG[i].x === p.x && prevG[i].y === p.y
+        if ((g.x === p.x && g.y === p.y) || swapped) {
           if (g.scared) {
             // Eat ghost
             s.score += 200
             g.x = 8 + i
-            g.y = 10
+            g.y = 8
             g.scared = false
             g.scaredTimer = 0
             g.released = false
@@ -254,6 +279,7 @@ export default function Pacman() {
             s.lives--
             setHud({ score: s.score, lives: s.lives })
             if (s.lives <= 0) {
+              s.over = true
               submitScore('pacman', s.score)
               setScreen('gameover')
               return
@@ -288,17 +314,20 @@ export default function Pacman() {
         p.x = 9
         p.y = 13
         p.dir = DIRS.left
+        p.nextDir = null
         for (let j = 0; j < s.ghosts.length; j++) {
           s.ghosts[j].x = 8 + j
           s.ghosts[j].y = 8
           s.ghosts[j].released = j === 0
           s.ghosts[j].releaseTimer = j * 90
           s.ghosts[j].scared = false
+          s.ghosts[j].scaredTimer = 0
         }
         s.powerTimer = 0
       }
 
-      setHud({ score: s.score, lives: s.lives })
+      // Only re-render when the HUD values actually change
+      setHud(prev => (prev.score === s.score && prev.lives === s.lives) ? prev : { score: s.score, lives: s.lives })
     }
 
     const draw = () => {
@@ -432,40 +461,69 @@ export default function Pacman() {
     }
 
     const loop = () => {
-      update()
+      if (activeRef.current) update()
       draw()
       raf = requestAnimationFrame(loop)
     }
 
     const onKey = (e) => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd'].includes(e.key)) {
-        e.preventDefault()
-      }
+      if (!activeRef.current || isTypingTarget(e.target)) return
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (GAME_KEYS.includes(key)) e.preventDefault()
 
-      if (e.type !== 'keydown' || !stateRef.current || screen !== 'playing') return
+      if (!stateRef.current || screen !== 'playing') return
 
       const p = stateRef.current.pacman
-      if (e.key === 'ArrowUp' || e.key === 'w') p.nextDir = DIRS.up
-      else if (e.key === 'ArrowDown' || e.key === 's') p.nextDir = DIRS.down
-      else if (e.key === 'ArrowLeft' || e.key === 'a') p.nextDir = DIRS.left
-      else if (e.key === 'ArrowRight' || e.key === 'd') p.nextDir = DIRS.right
+      if (key === 'ArrowUp' || key === 'w') p.nextDir = DIRS.up
+      else if (key === 'ArrowDown' || key === 's') p.nextDir = DIRS.down
+      else if (key === 'ArrowLeft' || key === 'a') p.nextDir = DIRS.left
+      else if (key === 'ArrowRight' || key === 'd') p.nextDir = DIRS.right
     }
 
     window.addEventListener('keydown', onKey)
-    window.addEventListener('keyup', onKey)
     raf = requestAnimationFrame(loop)
 
     return () => {
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey)
-      window.removeEventListener('keyup', onKey)
     }
   }, [screen, initState])
 
+  // Swipe to steer on touch screens (turns as soon as the finger has moved far enough)
+  const onTouchStart = (e) => {
+    const t = e.touches[0]
+    swipeRef.current = { x: t.clientX, y: t.clientY }
+  }
+  const onTouchMove = (e) => {
+    const start = swipeRef.current
+    const s = stateRef.current
+    if (!start || !s || screen !== 'playing') return
+    const t = e.touches[0]
+    const dx = t.clientX - start.x
+    const dy = t.clientY - start.y
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_MIN) return
+    s.pacman.nextDir = Math.abs(dx) > Math.abs(dy)
+      ? (dx > 0 ? DIRS.right : DIRS.left)
+      : (dy > 0 ? DIRS.down : DIRS.up)
+    swipeRef.current = { x: t.clientX, y: t.clientY }
+  }
+  const onTouchEnd = () => { swipeRef.current = null }
+
+  const bw = Math.floor(W * scale)
+  const bh = Math.floor(H * scale)
+
   return (
-    <div className="flex flex-col h-full items-center justify-center" style={{ background: '#000' }}>
-      <div className="relative" style={{ width: W, height: H }}>
-        <canvas ref={canvasRef} style={{ width: W, height: H }} />
+    <div
+      ref={rootRef}
+      className="flex flex-col h-full items-center justify-center"
+      style={{ background: '#000', touchAction: 'none' }}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchEnd}
+    >
+      <div className="relative" style={{ width: bw, height: bh }}>
+        <canvas ref={canvasRef} style={{ width: bw, height: bh, display: 'block' }} />
 
         {screen === 'start' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center" style={{ zIndex: 2, background: 'rgba(0,0,0,0.75)' }}>
@@ -474,7 +532,7 @@ export default function Pacman() {
                 PAC-MAN
               </div>
               <div className="text-xs mb-1" style={{ color: '#888' }}>
-                Arrow keys or WASD to move
+                Arrow keys or WASD to move, or swipe
               </div>
               <div className="text-xs mb-4" style={{ color: '#666' }}>
                 Hi-Score: {getGameScore('pacman').highScore || 0}

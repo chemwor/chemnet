@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitWin, submitLoss, getGameScore } from '../../lib/highscores'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const PADDLE_H = 70
 const PADDLE_W = 12
@@ -11,12 +12,23 @@ const BALL_SPEED_MAX = 8
 const WINNING_SCORE = 11
 const AI_SPEED = 3.0
 const AI_REACTION_ZONE = 15
+const TOUCH_SPEED = 9
+const GAME_KEYS = ['ArrowUp', 'ArrowDown', 'w', 's']
+
+function isTypingTarget(t) {
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
+}
 
 export default function Pong() {
   const canvasRef = useRef(null)
   const stateRef = useRef(null)
   const keysRef = useRef({})
-  const [screen, setScreen] = useState('start') // start | playing | paused | gameover
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  const pointerYRef = useRef(null)
+  const [screen, setScreen] = useState('start') // start | playing | gameover
+  const [final, setFinal] = useState(null) // { player, ai } once a match ends
 
   const resetBall = useCallback((state, serveDir) => {
     const { w, h } = state
@@ -45,6 +57,7 @@ export default function Pong() {
       serveDelay: 0,
       rallies: 0,
       lastHit: null, // 'player' or 'ai'
+      over: false,
     }
     resetBall(state, 1)
     return state
@@ -59,22 +72,53 @@ export default function Pong() {
     setScreen('playing')
   }, [initState])
 
+  // Held keys are dropped when the window goes inactive or the browser loses focus
+  useEffect(() => {
+    activeRef.current = active
+    if (!active) keysRef.current = {}
+  }, [active])
+  useEffect(() => {
+    const onBlur = () => { keysRef.current = {} }
+    window.addEventListener('blur', onBlur)
+    return () => window.removeEventListener('blur', onBlur)
+  }, [])
+
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
-    canvas.width = canvas.parentElement.clientWidth
-    canvas.height = canvas.parentElement.clientHeight
 
     if (!stateRef.current) {
+      canvas.width = canvas.parentElement.clientWidth
+      canvas.height = canvas.parentElement.clientHeight
       stateRef.current = initState(canvas)
     }
+
+    // Keep the canvas bitmap and play field matched to the window size
+    const fit = () => {
+      const w = canvas.parentElement.clientWidth
+      const h = canvas.parentElement.clientHeight
+      if (!w || !h) return
+      canvas.width = w
+      canvas.height = h
+      const s = stateRef.current
+      if (!s) return
+      s.w = w
+      s.h = h
+      s.player.y = Math.max(0, Math.min(h - PADDLE_H, s.player.y))
+      s.ai.y = Math.max(0, Math.min(h - PADDLE_H, s.ai.y))
+      s.ball.x = Math.max(BALL_R, Math.min(w - BALL_R, s.ball.x))
+      s.ball.y = Math.max(BALL_R, Math.min(h - BALL_R, s.ball.y))
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(canvas.parentElement)
 
     let raf
 
     const update = () => {
       const s = stateRef.current
-      if (!s || screen !== 'playing') return
+      if (!s || s.over || screen !== 'playing') return
       const { w, h, ball, player, ai } = s
 
       // Serve delay
@@ -89,6 +133,12 @@ export default function Pong() {
       }
       if (keysRef.current['ArrowDown'] || keysRef.current['s']) {
         player.y = Math.min(h - PADDLE_H, player.y + PADDLE_SPEED)
+      }
+      // Touch / mouse drag: paddle follows the pointer
+      if (pointerYRef.current !== null) {
+        const target = pointerYRef.current - PADDLE_H / 2
+        const dy = Math.max(-TOUCH_SPEED, Math.min(TOUCH_SPEED, target - player.y))
+        player.y = Math.max(0, Math.min(h - PADDLE_H, player.y + dy))
       }
 
       // AI — tracks ball when coming toward it, slight imperfection
@@ -168,6 +218,8 @@ export default function Pong() {
       if (ball.x + BALL_R < 0) {
         s.aiScore++
         if (s.aiScore >= WINNING_SCORE && s.aiScore - s.playerScore >= 2) {
+          s.over = true
+          setFinal({ player: s.playerScore, ai: s.aiScore })
           submitLoss('tabletennis')
           setScreen('gameover')
         } else {
@@ -178,6 +230,8 @@ export default function Pong() {
       if (ball.x - BALL_R > w) {
         s.playerScore++
         if (s.playerScore >= WINNING_SCORE && s.playerScore - s.aiScore >= 2) {
+          s.over = true
+          setFinal({ player: s.playerScore, ai: s.aiScore })
           submitWin('tabletennis')
           setScreen('gameover')
         } else {
@@ -296,16 +350,20 @@ export default function Pong() {
 
     const loop = () => {
       if (!stateRef.current) return
-      update()
+      if (activeRef.current) update()
       draw()
       raf = requestAnimationFrame(loop)
     }
 
     const onKey = (e) => {
-      if (['ArrowUp', 'ArrowDown', 'w', 's'].includes(e.key)) {
-        e.preventDefault()
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (e.type === 'keyup') {
+        keysRef.current[key] = false
+        return
       }
-      keysRef.current[e.key] = e.type === 'keydown'
+      if (!activeRef.current || isTypingTarget(e.target)) return
+      if (GAME_KEYS.includes(key)) e.preventDefault()
+      keysRef.current[key] = true
     }
 
     window.addEventListener('keydown', onKey)
@@ -314,16 +372,37 @@ export default function Pong() {
 
     return () => {
       cancelAnimationFrame(raf)
+      ro.disconnect()
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keyup', onKey)
     }
   }, [initState, resetBall, screen])
 
-  const s = stateRef.current
+  const pointerY = (e) => {
+    const rect = canvasRef.current?.getBoundingClientRect()
+    return rect ? e.clientY - rect.top : null
+  }
+  const onPointerDown = (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    pointerYRef.current = pointerY(e)
+  }
+  const onPointerMove = (e) => {
+    if (pointerYRef.current === null) return
+    pointerYRef.current = pointerY(e)
+  }
+  const onPointerUp = () => { pointerYRef.current = null }
 
   return (
     <div className="flex flex-col h-full" style={{ background: '#1B5E20' }}>
-      <div className="relative flex-1" style={{ minHeight: 0 }}>
+      <div
+        className="relative flex-1"
+        style={{ minHeight: 0, touchAction: 'none' }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onPointerLeave={onPointerUp}
+      >
         <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
 
         {(screen === 'start' || screen === 'gameover') && (
@@ -332,10 +411,10 @@ export default function Pong() {
               {screen === 'gameover' ? (
                 <>
                   <div className="text-xl font-bold mb-1" style={{ color: '#fff' }}>
-                    {s && s.playerScore > s.aiScore ? 'You Win!' : 'CPU Wins'}
+                    {final && final.player > final.ai ? 'You Win!' : 'CPU Wins'}
                   </div>
                   <div className="text-lg mb-1" style={{ color: '#8BC34A' }}>
-                    {s ? `${s.playerScore} – ${s.aiScore}` : ''}
+                    {final ? `${final.player} - ${final.ai}` : ''}
                   </div>
                   <div className="text-xs mb-1" style={{ color: '#666' }}>
                     First to {WINNING_SCORE}, win by 2
@@ -353,7 +432,7 @@ export default function Pong() {
                     First to {WINNING_SCORE}, win by 2
                   </div>
                   <div className="text-xs mb-1" style={{ color: '#666' }}>
-                    ↑ ↓ or W/S to move paddle
+                    ↑ ↓ or W/S to move paddle, or drag
                   </div>
                   <div className="text-xs mb-4" style={{ color: '#555' }}>
                     Record: {getGameScore('tabletennis').wins || 0}W - {getGameScore('tabletennis').losses || 0}L

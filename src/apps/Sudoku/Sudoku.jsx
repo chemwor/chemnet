@@ -1,4 +1,6 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
+import { useWindowActive } from '../../windows/WindowActiveContext'
+import { submitWin } from '../../lib/highscores'
 
 // ── Sudoku generator ──
 function generateSolved() {
@@ -36,6 +38,45 @@ function generateSolved() {
   return grid
 }
 
+// Count solutions of a partial grid, stopping once `limit` is reached
+function countSolutions(grid, limit = 2) {
+  const g = grid.map(r => [...r])
+  let count = 0
+
+  function candidates(r, c) {
+    const used = new Set()
+    for (let i = 0; i < 9; i++) { used.add(g[r][i]); used.add(g[i][c]) }
+    const br = Math.floor(r / 3) * 3, bc = Math.floor(c / 3) * 3
+    for (let dr = 0; dr < 3; dr++)
+      for (let dc = 0; dc < 3; dc++) used.add(g[br + dr][bc + dc])
+    const out = []
+    for (let n = 1; n <= 9; n++) if (!used.has(n)) out.push(n)
+    return out
+  }
+
+  function search() {
+    // Branch on the empty cell with the fewest candidates
+    let best = null
+    for (let r = 0; r < 9; r++)
+      for (let c = 0; c < 9; c++) {
+        if (g[r][c] !== 0) continue
+        const cand = candidates(r, c)
+        if (!best || cand.length < best.cand.length) best = { r, c, cand }
+        if (cand.length === 0) return
+      }
+    if (!best) { count++; return }
+    for (const n of best.cand) {
+      g[best.r][best.c] = n
+      search()
+      g[best.r][best.c] = 0
+      if (count >= limit) return
+    }
+  }
+
+  search()
+  return count
+}
+
 function createPuzzle(difficulty) {
   const solved = generateSolved()
   const puzzle = solved.map(r => [...r])
@@ -46,10 +87,14 @@ function createPuzzle(difficulty) {
   for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) cells.push([r, c])
   cells.sort(() => Math.random() - 0.5)
 
+  // Only remove a clue if the puzzle still has exactly one solution, so the
+  // player's answer always matches `solved`
   for (const [r, c] of cells) {
     if (removed >= remove) break
+    const keep = puzzle[r][c]
     puzzle[r][c] = 0
-    removed++
+    if (countSolutions(puzzle) === 1) removed++
+    else puzzle[r][c] = keep
   }
 
   return { puzzle, solved }
@@ -71,6 +116,9 @@ export default function Sudoku() {
   const [selected, setSelected] = useState(null) // [r, c]
   const [won, setWon] = useState(false)
   const [errors, setErrors] = useState(new Set())
+  const rootRef = useRef(null)
+  // Keys only fill cells while this window is frontmost and not minimized
+  const active = useWindowActive()
 
   const isGiven = useCallback((r, c) => puzzle[r][c] !== 0, [puzzle])
 
@@ -88,6 +136,7 @@ export default function Sudoku() {
   const handleCellClick = (r, c) => {
     if (won) return
     setSelected([r, c])
+    rootRef.current?.focus({ preventScroll: true })
   }
 
   const handleNumberInput = (num) => {
@@ -110,7 +159,10 @@ export default function Sudoku() {
     setGrid(newGrid)
     setErrors(newErrors)
 
-    if (checkComplete(newGrid, solved)) setWon(true)
+    if (checkComplete(newGrid, solved)) {
+      setWon(true)
+      submitWin('sudoku')
+    }
   }
 
   const handleClear = () => {
@@ -120,14 +172,28 @@ export default function Sudoku() {
     const newGrid = grid.map(row => [...row])
     newGrid[r][c] = 0
     setGrid(newGrid)
-    errors.delete(`${r},${c}`)
-    setErrors(new Set(errors))
+    const newErrors = new Set(errors)
+    newErrors.delete(`${r},${c}`)
+    setErrors(newErrors)
+  }
+
+  // Keyboard: digits fill, Backspace/Delete/0 clear, arrows move the selection
+  const handleKeyDown = (e) => {
+    if (won || !active) return
+    if (/^[1-9]$/.test(e.key)) { handleNumberInput(Number(e.key)); return }
+    if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') { e.preventDefault(); handleClear(); return }
+    const dirs = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }
+    const d = dirs[e.key]
+    if (!d) return
+    e.preventDefault()
+    const [r, c] = selected || [0, 0]
+    setSelected(selected ? [(r + d[0] + 9) % 9, (c + d[1] + 9) % 9] : [0, 0])
   }
 
   const cellSize = 36
 
   return (
-    <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', background: '#F5F0E8', fontFamily: '-apple-system, Arial, sans-serif' }}>
+    <div ref={rootRef} tabIndex={0} onKeyDown={handleKeyDown} style={{ outline: 'none', position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', background: '#F5F0E8', fontFamily: '-apple-system, Arial, sans-serif' }}>
       {/* Header */}
       <div className="flex items-center justify-between w-full px-3 py-2 shrink-0" style={{ maxWidth: cellSize * 9 + 20 }}>
         <div style={{ fontSize: 18, fontWeight: 'bold', color: '#333' }}>Sudoku</div>
@@ -154,6 +220,8 @@ export default function Sudoku() {
           <div
             style={{
               display: 'grid',
+              width: 'fit-content',
+              margin: '0 auto',
               gridTemplateColumns: `repeat(9, ${cellSize}px)`,
               gridTemplateRows: `repeat(9, ${cellSize}px)`,
               border: '2px solid #333',

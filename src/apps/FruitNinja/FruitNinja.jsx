@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const FRUITS = [
   { emoji: '🍎', color: '#FF3333', points: 1 },
@@ -14,10 +15,24 @@ const FRUITS = [
 ]
 
 const BOMB = { emoji: '💣', color: '#333' }
+const GRAVITY = 0.25
+const STEP_MS = 1000 / 60
+
+// Distance from point (px, py) to the segment (ax, ay)-(bx, by)
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay
+  const len2 = dx * dx + dy * dy
+  const t = len2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+}
 
 export default function FruitNinja() {
   const canvasRef = useRef(null)
   const stateRef = useRef(null)
+  // Paused while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  useEffect(() => { activeRef.current = active }, [active])
   const [screen, setScreen] = useState('start')
   const [finalScore, setFinalScore] = useState(0)
   const sliceTrail = useRef([])
@@ -32,7 +47,7 @@ export default function FruitNinja() {
       fruits: [], slices: [], particles: [],
       score: 0, lives: 3, combo: 0,
       spawnTimer: 0, spawnInterval: 50,
-      tick: 0,
+      tick: 0, over: false,
     }
     sliceTrail.current = []
     setScreen('playing')
@@ -47,15 +62,21 @@ export default function FruitNinja() {
 
     let raf
     let isSlicing = false
+    let lastPos = null
 
     const spawnFruit = (s) => {
       const isBomb = Math.random() < 0.12
       const fruit = isBomb ? BOMB : FRUITS[Math.floor(Math.random() * FRUITS.length)]
       const x = 30 + Math.random() * (s.w - 60)
+      // Throw to 45-85% of the play area height so tall screens get the full arc
+      const apex = s.h * (0.45 + Math.random() * 0.4)
+      const vy = -Math.sqrt(2 * GRAVITY * apex)
+      // Drift toward the middle so long, high arcs stay on screen
+      const flight = (2 * -vy) / GRAVITY
       s.fruits.push({
         x, y: s.h + 20,
-        vx: (Math.random() - 0.5) * 3,
-        vy: -(8 + Math.random() * 5),
+        vx: ((s.w / 2 - x) / flight) * Math.random() + (Math.random() - 0.5),
+        vy,
         rotation: Math.random() * 360,
         rotSpeed: (Math.random() - 0.5) * 8,
         ...fruit,
@@ -65,10 +86,12 @@ export default function FruitNinja() {
       })
     }
 
-    const checkSlice = (x, y, s) => {
+    // Slice along the whole segment from the previous pointer position so fast swipes can't skip fruit
+    const checkSlice = (ax, ay, bx, by, s) => {
       for (const f of s.fruits) {
+        if (s.over) return
         if (f.sliced) continue
-        const dist = Math.hypot(x - f.x, y - f.y)
+        const dist = distToSegment(f.x, f.y, ax, ay, bx, by)
         if (dist < f.radius + 10) {
           f.sliced = true
           if (f.isBomb) {
@@ -80,6 +103,7 @@ export default function FruitNinja() {
               s.particles.push({ x: f.x, y: f.y, vx: Math.cos(ang) * 5, vy: Math.sin(ang) * 5, life: 20, color: '#FF4400' })
             }
             if (s.lives <= 0) {
+              s.over = true
               submitScore('fruitninja', s.score)
               setFinalScore(s.score)
               setScreen('gameover')
@@ -103,7 +127,7 @@ export default function FruitNinja() {
 
     const update = () => {
       const s = stateRef.current
-      if (!s || screen !== 'playing') return
+      if (!s || s.over || screen !== 'playing') return
       s.tick++
 
       // Spawn
@@ -119,7 +143,7 @@ export default function FruitNinja() {
       for (let i = s.fruits.length - 1; i >= 0; i--) {
         const f = s.fruits[i]
         f.x += f.vx
-        f.vy += 0.25
+        f.vy += GRAVITY
         f.y += f.vy
         f.rotation += f.rotSpeed
 
@@ -139,8 +163,6 @@ export default function FruitNinja() {
         if (p.life <= 0) s.particles.splice(i, 1)
       }
 
-      // Decay slice trail
-      sliceTrail.current = sliceTrail.current.filter(p => Date.now() - p.time < 150)
     }
 
     const draw = () => {
@@ -167,7 +189,9 @@ export default function FruitNinja() {
 
       if (!s) return
 
-      // Slice trail
+      // Slice trail (decays by wall-clock time)
+      const now = Date.now()
+      sliceTrail.current = sliceTrail.current.filter(p => now - p.time < 150)
       if (sliceTrail.current.length > 1) {
         ctx.strokeStyle = 'rgba(255,255,255,0.6)'
         ctx.lineWidth = 3
@@ -224,7 +248,18 @@ export default function FruitNinja() {
       }
     }
 
-    const loop = () => { update(); draw(); raf = requestAnimationFrame(loop) }
+    // Fixed 60Hz simulation step so 120Hz+ displays don't run the game at double speed
+    let last = performance.now()
+    let acc = 0
+    const loop = (now) => {
+      // Inactive: drop the elapsed time so the game holds still and resumes without a jump
+      if (!activeRef.current) { last = now; acc = 0 }
+      acc += Math.min(now - last, 250)
+      last = now
+      while (acc >= STEP_MS) { update(); acc -= STEP_MS }
+      draw()
+      raf = requestAnimationFrame(loop)
+    }
 
     // Mouse/touch slicing
     const getPos = (e) => {
@@ -242,16 +277,34 @@ export default function FruitNinja() {
       e.preventDefault()
       isSlicing = true
       const pos = getPos(e)
+      lastPos = pos
       sliceTrail.current = [{ ...pos, time: Date.now() }]
+      if (stateRef.current) checkSlice(pos.x, pos.y, pos.x, pos.y, stateRef.current)
     }
     const onMove = (e) => {
       if (!isSlicing || screen !== 'playing') return
+      // Mouse released outside the canvas: stop slicing instead of slicing on hover
+      if (!e.touches && !(e.buttons & 1)) { isSlicing = false; return }
       e.preventDefault()
       const pos = getPos(e)
       sliceTrail.current.push({ ...pos, time: Date.now() })
-      if (stateRef.current) checkSlice(pos.x, pos.y, stateRef.current)
+      const from = lastPos || pos
+      lastPos = pos
+      if (stateRef.current) checkSlice(from.x, from.y, pos.x, pos.y, stateRef.current)
     }
-    const onEnd = () => { isSlicing = false }
+    const onEnd = () => { isSlicing = false; lastPos = null }
+
+    // Keep the canvas bitmap matched to the window when it is resized or maximized
+    const ro = new ResizeObserver(() => {
+      const pw = canvas.parentElement.clientWidth
+      const ph = canvas.parentElement.clientHeight
+      if (!pw || !ph || (pw === canvas.width && ph === canvas.height)) return
+      canvas.width = pw
+      canvas.height = ph
+      const s = stateRef.current
+      if (s) { s.w = pw; s.h = ph }
+    })
+    ro.observe(canvas.parentElement)
 
     canvas.addEventListener('mousedown', onStart)
     canvas.addEventListener('mousemove', onMove)
@@ -259,10 +312,13 @@ export default function FruitNinja() {
     canvas.addEventListener('touchstart', onStart, { passive: false })
     canvas.addEventListener('touchmove', onMove, { passive: false })
     canvas.addEventListener('touchend', onEnd)
+    canvas.addEventListener('touchcancel', onEnd)
 
     raf = requestAnimationFrame(loop)
     return () => {
       cancelAnimationFrame(raf)
+      ro.disconnect()
+      canvas.removeEventListener('touchcancel', onEnd)
       canvas.removeEventListener('mousedown', onStart)
       canvas.removeEventListener('mousemove', onMove)
       canvas.removeEventListener('mouseup', onEnd)

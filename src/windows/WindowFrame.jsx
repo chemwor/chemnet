@@ -2,13 +2,14 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { motion, useAnimationControls } from 'framer-motion'
 import Draggable from 'react-draggable'
 import { AppIcon } from '../shell/AppIcon'
+import { WindowActiveContext } from './WindowActiveContext'
 
 const EXPO_OUT = [0.16, 1, 0.3, 1]
 const MIN_W = 200
 const MIN_H = 120
 const HANDLE = 6
 
-export function WindowFrame({ windowState, app, onClose, onMinimize, onMaximize, onFocus, onOffscreen, children }) {
+export function WindowFrame({ windowState, app, focused = true, onClose, onMinimize, onMaximize, onFocus, onOffscreen, children }) {
   const nodeRef = useRef(null)
   const [position, setPosition] = useState(app.defaultPosition ?? { x: 100, y: 100 })
   const [size, setSize] = useState({
@@ -22,6 +23,9 @@ export function WindowFrame({ windowState, app, onClose, onMinimize, onMaximize,
 
   const isMaximized = windowState.maximized
   const isMinimized = windowState.minimized
+  // Games read this (useWindowActive) to pause while minimized and to ignore
+  // keys while another window is in front.
+  const active = !isMinimized && focused
 
   // Focus glow
   useEffect(() => {
@@ -176,52 +180,43 @@ export function WindowFrame({ windowState, app, onClose, onMinimize, onMaximize,
     </motion.div>
   )
 
-  if (isMaximized) {
-    return (
-      <div
-        style={{ position: 'absolute', inset: 0, zIndex: windowState.zIndex }}
-        className="flex flex-col"
-        onMouseDown={onFocus}
-      >
-        {innerContent}
-      </div>
-    )
-  }
-
+  // One wrapper for both states: swapping wrappers on maximize would remount
+  // the app (games restarted, forms lost their input).
   return (
-    <Draggable
-      nodeRef={nodeRef}
-      handle=".titlebar"
-      position={position}
-      disabled={!!resizing}
-      onStart={() => setDragging(true)}
-      onStop={(_, data) => {
-        setDragging(false)
-        const vw = window.innerWidth
-        const vh = window.innerHeight
-        if (data.x + size.w < 20 || data.x > vw - 20 || data.y + size.h < 20 || data.y > vh - 60) {
-          onOffscreen?.()
-          setPosition(app.defaultPosition ?? { x: 100, y: 100 })
-        } else {
-          setPosition({ x: data.x, y: data.y })
-        }
-      }}
-    >
-      <div
-        ref={nodeRef}
-        style={{
-          position: 'absolute',
-          zIndex: windowState.zIndex,
-          width: size.w,
-          height: size.h,
-        }}
-        className="flex flex-col"
+    <WindowActiveContext.Provider value={active}>
+      <Draggable
+        nodeRef={nodeRef}
+        handle=".titlebar"
+        position={isMaximized ? { x: 0, y: 0 } : position}
+        disabled={!!resizing || isMaximized}
+        // Draggable replaces its child's onMouseDown, so focus-on-click has to go through its own prop
         onMouseDown={onFocus}
+        onStart={() => setDragging(true)}
+        onStop={(_, data) => {
+          setDragging(false)
+          const vw = window.innerWidth
+          const vh = window.innerHeight
+          if (data.x + size.w < 20 || data.x > vw - 20 || data.y + size.h < 20 || data.y > vh - 60) {
+            onOffscreen?.()
+            setPosition(app.defaultPosition ?? { x: 100, y: 100 })
+          } else {
+            setPosition({ x: data.x, y: data.y })
+          }
+        }}
       >
-        {resizeHandles}
-        {innerContent}
-      </div>
-    </Draggable>
+        <div
+          ref={nodeRef}
+          data-window={app.id}
+          style={isMaximized
+            ? { position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', zIndex: windowState.zIndex }
+            : { position: 'absolute', zIndex: windowState.zIndex, width: size.w, height: size.h }}
+          className="flex flex-col"
+        >
+          {resizeHandles}
+          {innerContent}
+        </div>
+      </Draggable>
+    </WindowActiveContext.Provider>
   )
 }
 

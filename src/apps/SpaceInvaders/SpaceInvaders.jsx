@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { submitScore, getGameScore } from '../../lib/highscores'
 import GameOver from '../../lib/GameOver'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 const PLAYER_W = 30
 const PLAYER_H = 16
@@ -15,6 +16,17 @@ const INVADER_PAD_X = 12
 const INVADER_PAD_Y = 10
 const INVADER_DROP = 14
 const SHIELD_COUNT = 4
+const BASE_MOVE_INTERVAL = 45
+const GAME_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'w', 'a', 's', 'd']
+
+function isTypingTarget(t) {
+  return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
+}
+
+// Moves between invader steps for a given level (lower = faster)
+function levelInterval(level) {
+  return Math.max(10, BASE_MOVE_INTERVAL - (level - 1) * 3)
+}
 
 const INVADER_TYPES = [
   { row: 0, points: 30, shape: 'squid' },
@@ -116,7 +128,6 @@ function drawUFO(ctx, x, y) {
 function createShields(canvasW, canvasH) {
   const shields = []
   const shieldW = 36
-  const shieldH = 24
   const y = canvasH - 80
   const totalW = SHIELD_COUNT * shieldW + (SHIELD_COUNT - 1) * 40
   const startX = (canvasW - totalW) / 2
@@ -139,14 +150,18 @@ function createShields(canvasW, canvasH) {
 
 function createInvaders(canvasW) {
   const invaders = []
-  const gridW = INVADER_COLS * (INVADER_W + INVADER_PAD_X)
-  const startX = (canvasW - gridW) / 2 + INVADER_W / 2
+  // Squeeze the columns together on narrow screens (phones) so the formation
+  // still has room to march; otherwise it drops a row on every step.
+  const spacing = Math.max(INVADER_W + 2, Math.min(INVADER_W + INVADER_PAD_X, (canvasW - 80) / INVADER_COLS))
+  const gridW = (INVADER_COLS - 1) * spacing
+  const startX = (canvasW - gridW) / 2
   const startY = 60
 
   for (let r = 0; r < INVADER_ROWS; r++) {
     for (let c = 0; c < INVADER_COLS; c++) {
       invaders.push({
-        x: startX + c * (INVADER_W + INVADER_PAD_X),
+        col: c,
+        x: startX + c * spacing,
         y: startY + r * (INVADER_H + INVADER_PAD_Y),
         alive: true,
         type: INVADER_TYPES[r].shape,
@@ -161,6 +176,10 @@ export default function SpaceInvaders() {
   const canvasRef = useRef(null)
   const stateRef = useRef(null)
   const keysRef = useRef({})
+  // Paused and deaf to keys while minimized or behind another window
+  const active = useWindowActive()
+  const activeRef = useRef(active)
+  const touchXRef = useRef(null)
   const [hud, setHud] = useState({ score: 0, lives: 3 })
   const [screen, setScreen] = useState('start')
 
@@ -177,7 +196,7 @@ export default function SpaceInvaders() {
       invaderDir: 1,
       invaderSpeed: 1,
       moveTimer: 0,
-      moveInterval: 45,
+      moveInterval: levelInterval(1),
       animFrame: 0,
       score: 0,
       lives: 3,
@@ -187,6 +206,7 @@ export default function SpaceInvaders() {
       particles: [],
       ufo: null,
       ufoTimer: 600 + Math.floor(Math.random() * 600),
+      over: false,
     }
   }, [])
 
@@ -200,18 +220,47 @@ export default function SpaceInvaders() {
     setScreen('playing')
   }, [initState])
 
+  // Held keys are dropped when the window goes inactive or the browser loses focus
+  useEffect(() => {
+    activeRef.current = active
+    if (!active) keysRef.current = {}
+  }, [active])
+  useEffect(() => {
+    const onBlur = () => { keysRef.current = {} }
+    window.addEventListener('blur', onBlur)
+    return () => window.removeEventListener('blur', onBlur)
+  }, [])
+
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
-    canvas.width = canvas.parentElement.clientWidth
-    canvas.height = canvas.parentElement.clientHeight
+
+    // Keep the canvas bitmap and play field matched to the window size
+    const fit = () => {
+      const w = canvas.parentElement.clientWidth
+      const h = canvas.parentElement.clientHeight
+      if (!w || !h) return
+      canvas.width = w
+      canvas.height = h
+      const s = stateRef.current
+      if (!s || (s.w === w && s.h === h)) return
+      const dy = h - s.h
+      for (const shield of s.shields) for (const block of shield) block.y += dy
+      s.w = w
+      s.h = h
+      s.player.y = h - 30
+      s.player.x = Math.max(PLAYER_W / 2, Math.min(w - PLAYER_W / 2, s.player.x))
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(canvas.parentElement)
 
     let raf
 
     const update = () => {
       const s = stateRef.current
-      if (!s || screen !== 'playing') return
+      if (!s || s.over || screen !== 'playing') return
 
       // Player movement
       if (keysRef.current['ArrowLeft'] || keysRef.current['a']) {
@@ -220,10 +269,16 @@ export default function SpaceInvaders() {
       if (keysRef.current['ArrowRight'] || keysRef.current['d']) {
         s.player.x = Math.min(s.w - PLAYER_W / 2, s.player.x + PLAYER_SPEED)
       }
+      // Touch: ship slides toward the finger
+      const touchX = touchXRef.current
+      if (touchX !== null) {
+        const dx = Math.max(-PLAYER_SPEED * 1.5, Math.min(PLAYER_SPEED * 1.5, touchX - s.player.x))
+        s.player.x = Math.max(PLAYER_W / 2, Math.min(s.w - PLAYER_W / 2, s.player.x + dx))
+      }
 
-      // Shoot
+      // Shoot (auto-fires while a finger is down)
       if (s.shootCooldown > 0) s.shootCooldown--
-      if ((keysRef.current[' '] || keysRef.current['ArrowUp'] || keysRef.current['w']) && s.shootCooldown === 0 && s.bullets.length < 2) {
+      if ((keysRef.current[' '] || keysRef.current['ArrowUp'] || keysRef.current['w'] || touchX !== null) && s.shootCooldown === 0 && s.bullets.length < 2) {
         s.bullets.push({ x: s.player.x, y: s.player.y - PLAYER_H / 2 })
         s.shootCooldown = 20
       }
@@ -290,7 +345,7 @@ export default function SpaceInvaders() {
         const aliveCols = new Map()
         for (const inv of s.invaders) {
           if (!inv.alive) continue
-          const col = Math.round(inv.x / (INVADER_W + INVADER_PAD_X))
+          const col = inv.col
           if (!aliveCols.has(col) || inv.y > aliveCols.get(col).y) {
             aliveCols.set(col, inv)
           }
@@ -316,11 +371,13 @@ export default function SpaceInvaders() {
       // Bullet-invader collision
       for (let bi = s.bullets.length - 1; bi >= 0; bi--) {
         const b = s.bullets[bi]
+        let used = false
         for (const inv of s.invaders) {
           if (!inv.alive) continue
           if (Math.abs(b.x - inv.x) < INVADER_W / 2 && Math.abs(b.y - inv.y) < INVADER_H / 2) {
             inv.alive = false
             s.bullets.splice(bi, 1)
+            used = true
             s.score += inv.points
             // Explosion particles
             for (let p = 0; p < 6; p++) {
@@ -335,14 +392,14 @@ export default function SpaceInvaders() {
             }
             // Speed up invaders
             const aliveCount = s.invaders.filter(i => i.alive).length
-            s.moveInterval = Math.max(4, Math.floor(45 * (aliveCount / (INVADER_ROWS * INVADER_COLS))))
+            s.moveInterval = Math.max(4, Math.floor(levelInterval(s.level) * (aliveCount / (INVADER_ROWS * INVADER_COLS))))
             setHud(prev => ({ ...prev, score: s.score }))
             break
           }
         }
 
         // Bullet-UFO collision
-        if (b && s.ufo) {
+        if (!used && s.ufo) {
           if (Math.abs(b.x - s.ufo.x) < 14 && Math.abs(b.y - s.ufo.y) < 8) {
             s.score += 100 + Math.floor(Math.random() * 200)
             for (let p = 0; p < 10; p++) {
@@ -415,6 +472,7 @@ export default function SpaceInvaders() {
           }
           setHud(prev => ({ ...prev, lives: s.lives }))
           if (s.lives <= 0) {
+            s.over = true
             submitScore('spaceinvaders', s.score)
             setScreen('gameover')
             return
@@ -427,6 +485,7 @@ export default function SpaceInvaders() {
       for (const inv of s.invaders) {
         if (inv.alive && inv.y + INVADER_H / 2 >= s.player.y - PLAYER_H) {
           s.lives = 0
+          s.over = true
           submitScore('spaceinvaders', s.score)
           setHud(prev => ({ ...prev, lives: 0 }))
           setScreen('gameover')
@@ -439,7 +498,7 @@ export default function SpaceInvaders() {
         s.level++
         s.invaders = createInvaders(s.w)
         s.invaderDir = 1
-        s.moveInterval = Math.max(10, 45 - s.level * 3)
+        s.moveInterval = levelInterval(s.level)
         s.moveTimer = 0
         s.enemyBullets = []
         s.shields = createShields(s.w, s.h)
@@ -552,16 +611,20 @@ export default function SpaceInvaders() {
     }
 
     const loop = () => {
-      update()
+      if (activeRef.current) update()
       draw()
       raf = requestAnimationFrame(loop)
     }
 
     const onKey = (e) => {
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'w', 'a', 's', 'd'].includes(e.key)) {
-        e.preventDefault()
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (e.type === 'keyup') {
+        keysRef.current[key] = false
+        return
       }
-      keysRef.current[e.key] = e.type === 'keydown'
+      if (!activeRef.current || isTypingTarget(e.target)) return
+      if (GAME_KEYS.includes(key)) e.preventDefault()
+      keysRef.current[key] = true
     }
 
     window.addEventListener('keydown', onKey)
@@ -570,14 +633,38 @@ export default function SpaceInvaders() {
 
     return () => {
       cancelAnimationFrame(raf)
+      ro.disconnect()
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keyup', onKey)
     }
   }, [screen, initState])
 
+  // Touch / mouse drag: hold a finger down to move toward it and keep firing
+  const pointerX = (e) => {
+    const rect = canvasRef.current?.getBoundingClientRect()
+    return rect ? e.clientX - rect.left : null
+  }
+  const onPointerDown = (e) => {
+    if (e.pointerType === 'mouse') return
+    touchXRef.current = pointerX(e)
+  }
+  const onPointerMove = (e) => {
+    if (touchXRef.current === null) return
+    touchXRef.current = pointerX(e)
+  }
+  const onPointerUp = () => { touchXRef.current = null }
+
   return (
     <div className="flex flex-col h-full" style={{ background: '#000' }}>
-      <div className="relative flex-1" style={{ minHeight: 0 }}>
+      <div
+        className="relative flex-1"
+        style={{ minHeight: 0, touchAction: 'none' }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onPointerLeave={onPointerUp}
+      >
         <canvas ref={canvasRef} className="absolute inset-0 w-full h-full" />
 
         {screen === 'start' && (
@@ -587,7 +674,7 @@ export default function SpaceInvaders() {
                 SPACE INVADERS
               </div>
               <div className="text-xs mb-1" style={{ color: '#FF6B35' }}>
-                ← → move &middot; SPACE shoot
+                ← → move &middot; SPACE shoot &middot; or hold a finger down
               </div>
               <div className="text-xs mb-1" style={{ color: '#666' }}>
                 Hi-Score: {getGameScore('spaceinvaders').highScore || 0}

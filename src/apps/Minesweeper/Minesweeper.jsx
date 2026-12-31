@@ -1,4 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
+import { submitTime } from '../../lib/highscores'
+import { useWindowActive } from '../../windows/WindowActiveContext'
 
 // ── Difficulty presets ──
 const PRESETS = {
@@ -88,7 +90,42 @@ function countRevealed(board) {
 }
 
 // ── Cell component ──
+const LONG_PRESS_MS = 400
+
 function Cell({ cell, onClick, onContextMenu, gameOver, cellSize }) {
+  // Touch: long-press flags (phones have no right-click). The tap that ends a
+  // long-press must not also reveal the cell.
+  const pressTimer = useRef(null)
+  const longPressed = useRef(false)
+  const lastTouch = useRef(0)
+  const touchHandlers = {
+    onTouchStart: (e) => {
+      lastTouch.current = Date.now()
+      longPressed.current = false
+      clearTimeout(pressTimer.current)
+      pressTimer.current = setTimeout(() => {
+        longPressed.current = true
+        onContextMenu(e)
+      }, LONG_PRESS_MS)
+    },
+    onTouchMove: () => clearTimeout(pressTimer.current),
+    onTouchEnd: (e) => {
+      clearTimeout(pressTimer.current)
+      if (longPressed.current) e.preventDefault()
+    },
+  }
+  useEffect(() => () => clearTimeout(pressTimer.current), [])
+  const handleClick = () => {
+    if (longPressed.current) { longPressed.current = false; return }
+    onClick()
+  }
+  const handleContextMenu = (e) => {
+    e.preventDefault()
+    // Android fires contextmenu on long-press too; the timer already flagged
+    if (Date.now() - lastTouch.current < 1000) return
+    onContextMenu(e)
+  }
+
   const base = {
     width: cellSize, height: cellSize,
     display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -97,14 +134,18 @@ function Cell({ cell, onClick, onContextMenu, gameOver, cellSize }) {
     fontFamily: 'Arial, sans-serif',
     cursor: gameOver ? 'default' : 'pointer',
     userSelect: 'none',
+    WebkitUserSelect: 'none',
+    WebkitTouchCallout: 'none',
+    touchAction: 'manipulation',
     lineHeight: 1,
   }
 
   if (!cell.revealed) {
     return (
       <div
-        onClick={onClick}
-        onContextMenu={onContextMenu}
+        onClick={handleClick}
+        onContextMenu={handleContextMenu}
+        {...touchHandlers}
         style={{
           ...base,
           background: '#c0c0c0',
@@ -133,8 +174,8 @@ function Cell({ cell, onClick, onContextMenu, gameOver, cellSize }) {
 
   return (
     <div
-      onClick={onClick}
-      onContextMenu={onContextMenu}
+      onClick={handleClick}
+      onContextMenu={(e) => e.preventDefault()}
       style={{
         ...base,
         background: '#c0c0c0',
@@ -193,7 +234,9 @@ export default function Minesweeper() {
   const [board, setBoard] = useState(null)
   const [status, setStatus] = useState('idle') // idle | playing | won | lost
   const [flagCount, setFlagCount] = useState(0)
-  const { seconds, reset: resetTimer } = useTimer(status === 'playing')
+  // The clock stops while the window is minimized or behind another window
+  const active = useWindowActive()
+  const { seconds, reset: resetTimer } = useTimer(status === 'playing' && active)
 
   const cellSize = difficulty === 'expert' ? 20 : 24
 
@@ -205,69 +248,71 @@ export default function Minesweeper() {
     resetTimer()
   }, [resetTimer])
 
-  const handleClick = useCallback((r, c) => {
+  // Reveal a set of cells in one transition. State updates happen here, in the
+  // event handler, not inside a setState updater (StrictMode runs those twice).
+  const reveal = useCallback((targets) => {
     if (status === 'won' || status === 'lost') return
 
-    setBoard(prev => {
-      // First click — generate board
-      let b = prev
-      if (!b) {
-        b = createBoard(rows, cols, mines, r, c)
-        setStatus('playing')
-      }
+    // First click: generate the board around it
+    const fresh = !board
+    const b = board || createBoard(rows, cols, mines, targets[0][0], targets[0][1])
+    const next = b.map(row => row.map(cell => ({ ...cell })))
+    let lost = false
 
-      const next = b.map(row => row.map(cell => ({ ...cell })))
+    for (const [r, c] of targets) {
       const cell = next[r][c]
-
-      if (cell.flagged || cell.revealed) return next
-
+      if (cell.flagged || cell.revealed) continue
       if (cell.mine) {
-        // Game over — reveal all mines
         cell.revealed = true
         cell.exploded = true
-        for (const row of next) {
-          for (const cl of row) {
-            if (cl.mine) cl.revealed = true
-          }
-        }
-        setStatus('lost')
-        return next
+        lost = true
+        continue
       }
-
       floodReveal(next, r, c, rows, cols)
+    }
 
-      // Check win
-      const revealed = countRevealed(next)
-      if (revealed === rows * cols - mines) {
-        setStatus('won')
-        // Auto-flag remaining mines
-        for (const row of next) {
-          for (const cl of row) {
-            if (cl.mine) cl.flagged = true
-          }
+    if (lost) {
+      // Game over: reveal all mines
+      for (const row of next) {
+        for (const cl of row) {
+          if (cl.mine) cl.revealed = true
         }
-        setFlagCount(mines)
       }
+      setBoard(next)
+      setStatus('lost')
+      return
+    }
 
-      return next
-    })
-  }, [status, rows, cols, mines])
+    if (countRevealed(next) === rows * cols - mines) {
+      // Auto-flag remaining mines
+      for (const row of next) {
+        for (const cl of row) {
+          if (cl.mine) cl.flagged = true
+        }
+      }
+      setBoard(next)
+      setFlagCount(mines)
+      setStatus('won')
+      submitTime('minesweeper', Math.max(1, seconds))
+      return
+    }
+
+    setBoard(next)
+    if (fresh) setStatus('playing')
+  }, [status, board, rows, cols, mines, seconds])
+
+  const handleClick = useCallback((r, c) => reveal([[r, c]]), [reveal])
 
   const handleRightClick = useCallback((e, r, c) => {
-    e.preventDefault()
     if (status === 'won' || status === 'lost') return
     if (!board) return
+    const cell = board[r][c]
+    if (cell.revealed) return
 
-    setBoard(prev => {
-      if (!prev) return prev
-      const next = prev.map(row => row.map(cell => ({ ...cell })))
-      const cell = next[r][c]
-      if (cell.revealed) return prev
-
-      cell.flagged = !cell.flagged
-      setFlagCount(f => cell.flagged ? f + 1 : f - 1)
-      return next
-    })
+    const next = board.map(row => row.map(cl => ({ ...cl })))
+    next[r][c].flagged = !cell.flagged
+    setBoard(next)
+    setFlagCount(f => (cell.flagged ? f - 1 : f + 1))
   }, [status, board])
 
   // Chord click (click on revealed number to reveal neighbors if flags match)
@@ -277,33 +322,31 @@ export default function Minesweeper() {
     const cell = board[r][c]
     if (!cell.revealed || cell.adjacent === 0) return
 
+    const neighbors = []
     let flags = 0
     for (let dr = -1; dr <= 1; dr++) {
       for (let dc = -1; dc <= 1; dc++) {
         const nr = r + dr, nc = c + dc
-        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && board[nr][nc].flagged) {
-          flags++
+        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+          neighbors.push([nr, nc])
+          if (board[nr][nc].flagged) flags++
         }
       }
     }
 
     if (flags !== cell.adjacent) return
-
-    // Reveal all unflagged neighbors
-    for (let dr = -1; dr <= 1; dr++) {
-      for (let dc = -1; dc <= 1; dc++) {
-        const nr = r + dr, nc = c + dc
-        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
-          handleClick(nr, nc)
-        }
-      }
-    }
-  }, [status, board, rows, cols, handleClick])
+    reveal(neighbors)
+  }, [status, board, rows, cols, reveal])
 
   const face = status === 'won' ? '😎' : status === 'lost' ? '💀' : '🙂'
 
   return (
-    <div className="flex flex-col h-full items-center" style={{ background: '#c0c0c0' }}>
+    <div
+      className="flex flex-col h-full items-center"
+      style={{ background: '#c0c0c0' }}
+      // Right-click flags; keep it from also opening the desktop context menu
+      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}
+    >
       {/* Menu bar */}
       <div
         className="flex gap-3 w-full px-2 py-1 text-xs shrink-0"

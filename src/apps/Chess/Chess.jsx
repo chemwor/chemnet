@@ -121,10 +121,11 @@ function pseudoLegalMoves(board, sq, enPassant, castling) {
       if (r === row && c === 4) {
         const ks = color === WHITE ? 'K' : 'k'
         const qs = color === WHITE ? 'Q' : 'q'
-        if (castling.includes(ks) && board[toSq(row, 5)] === EMPTY && board[toSq(row, 6)] === EMPTY) {
+        const rook = color | ROOK
+        if (castling.includes(ks) && board[toSq(row, 7)] === rook && board[toSq(row, 5)] === EMPTY && board[toSq(row, 6)] === EMPTY) {
           moves.push({ from: sq, to: toSq(row, 6), flag: 'castle-k' })
         }
-        if (castling.includes(qs) && board[toSq(row, 3)] === EMPTY && board[toSq(row, 2)] === EMPTY && board[toSq(row, 1)] === EMPTY) {
+        if (castling.includes(qs) && board[toSq(row, 0)] === rook && board[toSq(row, 3)] === EMPTY && board[toSq(row, 2)] === EMPTY && board[toSq(row, 1)] === EMPTY) {
           moves.push({ from: sq, to: toSq(row, 2), flag: 'castle-q' })
         }
       }
@@ -135,8 +136,15 @@ function pseudoLegalMoves(board, sq, enPassant, castling) {
 }
 
 function isSquareAttacked(board, sq, byColor) {
+  const [sr, sc] = toRC(sq)
   for (let i = 0; i < 64; i++) {
     if (board[i] === EMPTY || pieceColor(board[i]) !== byColor) continue
+    // Pawns attack diagonally only; their forward pushes never attack
+    if (pieceType(board[i]) === PAWN) {
+      const [pr, pc] = toRC(i)
+      if (sr === pr + (byColor === WHITE ? -1 : 1) && Math.abs(sc - pc) === 1) return true
+      continue
+    }
     const moves = pseudoLegalMoves(board, i, -1, '')
     if (moves.some(m => m.to === sq)) return true
   }
@@ -194,6 +202,18 @@ function legalMoves(board, color, enPassant, castling) {
     }
   }
   return moves
+}
+
+// Neither side can ever mate: bare kings, or a lone bishop/knight vs a bare king
+function insufficientMaterial(board) {
+  const minors = []
+  for (let sq = 0; sq < 64; sq++) {
+    const t = pieceType(board[sq])
+    if (board[sq] === EMPTY || t === KING) continue
+    if (t !== BISHOP && t !== KNIGHT) return false
+    minors.push(t)
+  }
+  return minors.length <= 1
 }
 
 // ── Simple AI ──
@@ -267,7 +287,21 @@ export default function Chess() {
   const [captured, setCaptured] = useState({ white: [], black: [] })
   const [moveHistory, setMoveHistory] = useState([])
   const [thinking, setThinking] = useState(false)
+  const [record, setRecord] = useState(() => getGameScore('chess'))
   const boardRef = useRef(null)
+
+  // Record a finished game. `mated` is the side to move when the game ended.
+  const recordResult = useCallback((gameState, mated) => {
+    if (gameState === 'checkmate') {
+      if (mated === BLACK) submitWin('chess')
+      else submitLoss('chess')
+    } else if (gameState === 'stalemate') {
+      submitDraw('chess')
+    } else {
+      return
+    }
+    setRecord(getGameScore('chess'))
+  }, [])
 
   const checkGameState = useCallback((newBoard, color, ep, cast) => {
     const moves = legalMoves(newBoard, color, ep, cast)
@@ -278,6 +312,7 @@ export default function Chess() {
     if (moves.length === 0) {
       return inCheck ? 'checkmate' : 'stalemate'
     }
+    if (insufficientMaterial(newBoard)) return 'stalemate'
     return inCheck ? 'check' : ''
   }, [])
 
@@ -341,13 +376,14 @@ export default function Chess() {
 
       const gameState = checkGameState(newBoard, BLACK, newEP, newCastling)
       setStatus(gameState)
-
+      recordResult(gameState, BLACK)
+      // Always hand the turn to black: on checkmate, `turn` names the side that was mated
+      setTurn(BLACK)
       if (gameState !== 'checkmate' && gameState !== 'stalemate') {
-        setTurn(BLACK)
         setThinking(true)
       }
     }
-  }, [board, selected, validMoves, turn, enPassant, castling, status, thinking, checkGameState])
+  }, [board, selected, validMoves, turn, enPassant, castling, status, thinking, checkGameState, recordResult])
 
   // AI turn
   useEffect(() => {
@@ -371,6 +407,9 @@ export default function Chess() {
       if (pieceType(board[move.from]) === KING) newCastling = newCastling.replace(/[kq]/g, '')
       if (move.from === 0 || move.to === 0) newCastling = newCastling.replace('q', '')
       if (move.from === 7 || move.to === 7) newCastling = newCastling.replace('k', '')
+      // Capturing a white rook on its home square removes white's right to castle that side
+      if (move.to === 56) newCastling = newCastling.replace('Q', '')
+      if (move.to === 63) newCastling = newCastling.replace('K', '')
 
       const newEP = move.flag === 'double' ? (move.from + move.to) / 2 : -1
 
@@ -387,19 +426,12 @@ export default function Chess() {
 
       const gameState = checkGameState(newBoard, WHITE, newEP, newCastling)
       setStatus(gameState)
+      recordResult(gameState, WHITE)
     }, 400 + Math.random() * 300)
 
     return () => clearTimeout(timer)
-  }, [turn, thinking, board, enPassant, castling, checkGameState])
+  }, [turn, thinking, board, enPassant, castling, checkGameState, recordResult])
 
-  useEffect(() => {
-    if (status === 'checkmate') {
-      if (turn === BLACK) submitWin('chess')
-      else submitLoss('chess')
-    } else if (status === 'stalemate') {
-      submitDraw('chess')
-    }
-  }, [status, turn])
 
   const newGame = useCallback(() => {
     setBoard(initialBoard())
@@ -458,8 +490,10 @@ export default function Chess() {
           style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(8, 1fr)',
+            gridTemplateRows: 'repeat(8, 1fr)',
             width: 'min(340px, calc(100vw - 120px))',
             aspectRatio: '1',
+            containerType: 'inline-size',
             border: '3px solid #8B4513',
             boxShadow: '0 0 0 2px #000, 0 4px 12px rgba(0,0,0,0.5)',
           }}
@@ -520,7 +554,7 @@ export default function Chess() {
                 {piece !== EMPTY && (
                   <span
                     style={{
-                      fontSize: 'min(3.2vw, 30px)',
+                      fontSize: '9cqw',
                       lineHeight: 1,
                       color: isWhite(piece) ? '#F0EBE1' : '#1a1a1a',
                       textShadow: isWhite(piece) ? '1px 1px 1px rgba(0,0,0,0.5)' : '1px 1px 1px rgba(255,255,255,0.2)',
@@ -571,7 +605,7 @@ export default function Chess() {
         <div className="px-2 py-1 text-[9px] shrink-0" style={{ color: '#555', borderTop: '1px solid #333' }}>
           Wewe: Nyeupe<br />
           CPU: Nyeusi<br />
-          Record: {getGameScore('chess').wins || 0}W-{getGameScore('chess').losses || 0}L-{getGameScore('chess').draws || 0}D
+          Record: {record.wins || 0}W-{record.losses || 0}L-{record.draws || 0}D
         </div>
       </div>
     </div>
