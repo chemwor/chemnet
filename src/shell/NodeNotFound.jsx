@@ -1,5 +1,5 @@
-// Friendly, desktop-flavored 404 for an unknown / private member node.
-export function NodeNotFound({ handle }) {
+// Friendly, desktop-flavored 404 for an unknown address.
+export function NodeNotFound() {
   return (
     <div style={{
       position: 'fixed', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -18,10 +18,9 @@ export function NodeNotFound({ handle }) {
         </div>
         <div style={{ padding: 20, color: 'var(--color-text-primary, #F0EBE1)', fontSize: 13, lineHeight: 1.6 }}>
           <div style={{ fontSize: 28, marginBottom: 8 }}>🛰️</div>
-          <div style={{ fontWeight: 'bold', marginBottom: 6 }}>This node is offline.</div>
+          <div style={{ fontWeight: 'bold', marginBottom: 6 }}>Page not found.</div>
           <div style={{ color: 'var(--color-text-secondary, #A09AB0)' }}>
-            {handle ? <>No public desktop is registered at <code style={{ color: 'var(--color-accent, #FF6B35)' }}>/u/{handle}</code>.</> : 'That address points nowhere on the network.'}
-            {' '}It may have never existed, or it's set to private.
+            That address points nowhere on the network.
           </div>
           <a href="/" style={{
             display: 'inline-block', marginTop: 16, padding: '6px 14px',

@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useRepo } from '../../lib/repo/useRepo'
 import { useProfile } from '../../context/ProfileContext'
-import { useDesktopConfig } from '../../hooks/useDesktopConfig'
 import { useInitialItem } from '../../hooks/useInitialItem'
 import { OwnerManager } from '../_shared/OwnerManager'
 import { isLocked, unlock } from '../../lib/lockedPost'
@@ -105,10 +104,8 @@ function buildTags(posts) {
   return [...m.entries()].sort((a, b) => b[1] - a[1])
 }
 
-function nowPlayingOf(post, config) {
-  if (post?.now_playing) return { text: post.now_playing, href: null }
-  if (config?.spotify_url) return { text: 'on rotation', href: config.spotify_url }
-  return null
+function nowPlayingOf(post) {
+  return post?.now_playing ? { text: post.now_playing, href: null } : null
 }
 
 // Likes via platform.reactions, keyed as target_type 'post'.
@@ -333,11 +330,10 @@ function HitCounterBlock({ posts }) {
   )
 }
 
-// Shareable link to one post. The shells already open ?app=blog&item=<id>
-// straight into the post on load; keep the path so /u/:handle links stay on
-// that member's node.
+// Shareable link to one post. The shells open ?app=blog&item=<id> straight
+// into the post on load.
 function postLink(post) {
-  const url = new URL(window.location.pathname, window.location.origin)
+  const url = new URL('/', window.location.origin)
   url.searchParams.set('app', 'blog')
   url.searchParams.set('item', post.id)
   return url.toString()
@@ -400,14 +396,13 @@ function Sidebar({ posts, nowPlaying, onTag, onMonth }) {
 
 function DesktopPost({ post, posts, onBack, onTag, onMonth }) {
   const repo = useRepo()
-  const { config } = useDesktopConfig()
   const [showRaw, setShowRaw] = useState(false)
   const [likes, toggleLike] = useLikes(post)
   const gate = useUnlocked(post)
 
   useEffect(() => { repo.posts.incrementViews(post.id) }, [post.id, repo])
 
-  const nowPlaying = nowPlayingOf(post, config)
+  const nowPlaying = nowPlayingOf(post)
 
   return (
     <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', background: '#fff' }}>
@@ -561,14 +556,13 @@ function MobileList({ posts, allPosts, onOpen, query, setQuery }) {
 
 function MobilePost({ post, posts, onBack, onTag, onMonth }) {
   const repo = useRepo()
-  const { config } = useDesktopConfig()
   const [showRaw, setShowRaw] = useState(false)
   const [likes, toggleLike] = useLikes(post)
   const gate = useUnlocked(post)
 
   useEffect(() => { repo.posts.incrementViews(post.id) }, [post.id, repo])
 
-  const nowPlaying = nowPlayingOf(post, config)
+  const nowPlaying = nowPlayingOf(post)
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#cfc6ae' }}>
@@ -625,7 +619,7 @@ export default function Blog() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { loadPosts() }, [loadPosts])
 
-  // Deep-link: open a specific post when arriving from ChemFeed.
+  // Deep-link: open a specific post from a shared ?app=blog&item=<id> link.
   const initialItem = useInitialItem('blog')
   useEffect(() => {
     if (!initialItem || !posts.length) return

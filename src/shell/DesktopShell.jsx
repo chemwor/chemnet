@@ -18,7 +18,6 @@ import { useIdleTimer } from '../hooks/useIdleTimer'
 import { useKonamiCode } from '../hooks/useKonamiCode'
 import { useSecretCode } from '../hooks/useSecretCode'
 import { useNodeView } from './useNodeView'
-import { usePresence } from '../hooks/usePresence'
 import { setInitialItem } from '../hooks/useInitialItem'
 
 // Cache lazy components so they don't remount on every render
@@ -50,8 +49,7 @@ function BusyCursor() {
 
 export function DesktopShell({ windowManager }) {
   const { windows, openApp, closeApp, minimizeApp, maximizeApp, focusApp } = windowManager
-  const { node, isOwner, currentUser, apps, labelFor, themeVars, wallpaper } = useNodeView()
-  usePresence({ track: currentUser?.id })
+  const { node, apps, labelFor, themeVars, wallpaper } = useNodeView()
   const bootedRef = useRef(false)
 
   // Open boot apps on first mount, but only on the user's first ever visit
@@ -67,12 +65,6 @@ export function DesktopShell({ windowManager }) {
       try { localStorage.setItem('ericOS_visited', '1') } catch {}
     }
   }, [openApp, apps])
-
-  // Land in edit mode: /u/:handle?edit=1 auto-opens Customize for the owner.
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('edit') === '1' && node.kind === 'member' && isOwner) openApp('customize')
-  }, [node, isOwner, openApp])
 
   // Easter egg hooks
   const { idle, resetIdle } = useIdleTimer(60000)
@@ -99,7 +91,7 @@ export function DesktopShell({ windowManager }) {
     return () => window.removeEventListener('ericOS:openApp', handler)
   }, [openApp, node])
 
-  // Deep-link on load: /u/:handle?app=<id>&item=<id> opens that app on the item.
+  // Deep-link on load: /?app=<id>&item=<id> opens that app on the item.
   useEffect(() => {
     const p = new URLSearchParams(window.location.search)
     const app = p.get('app'), item = p.get('item')

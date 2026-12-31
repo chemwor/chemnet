@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { StartMenu } from './StartMenu'
-import { NotificationBell } from './NotificationBell'
 
 function Clock() {
   const [time, setTime] = useState(new Date())
@@ -110,8 +109,6 @@ export function Taskbar({ windows, onFocusApp, onOpenApp, apps, labelFor }) {
         borderLeft: '1px solid var(--color-bevel-dark)',
         borderRight: '1px solid var(--color-bevel-light)',
       }} />
-
-      <NotificationBell onOpen={() => onOpenApp('notifications')} />
 
       <Clock />
     </motion.div>

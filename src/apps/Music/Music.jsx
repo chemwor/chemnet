@@ -1,10 +1,9 @@
 import { useState } from 'react'
 import { useProfile } from '../../context/ProfileContext'
-import { useDesktopConfig } from '../../hooks/useDesktopConfig'
 
 // Eric's flagship playlist links live here (no public.* schema change). Paste
 // his SoundCloud "set" URL and Spotify playlist URL to light up the hub's
-// Music app. Members set theirs in Customize → Music.
+// Music app. Eric's links live in FLAGSHIP_MUSIC below.
 const FLAGSHIP_MUSIC = {
   soundcloud: 'https://soundcloud.com/paradoxxedm',
   spotify: 'https://open.spotify.com/playlist/3o3g3Y7v8bgwn72UwSP4AL',
@@ -54,20 +53,13 @@ function youtubeEmbed(url) {
 
 const IFRAME_SANDBOX = 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-presentation allow-forms'
 
-function openCustomize() {
-  window.dispatchEvent(new CustomEvent('ericOS:openApp', { detail: 'customize' }))
-}
-
 function EmptyState({ kind, isOwner }) {
   const meta = KIND_META[kind] || KIND_META.spotify
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, color: 'var(--color-text-secondary)', fontFamily: '"Courier Prime", monospace', padding: 20, textAlign: 'center' }}>
       <div style={{ fontSize: 30 }}>{meta.icon}</div>
       {isOwner
-        ? <>
-            <div>No {meta.name} link added yet.</div>
-            <button onClick={openCustomize} style={{ padding: '5px 12px', border: 'none', cursor: 'pointer', background: 'var(--color-accent)', color: '#000', fontWeight: 'bold', fontFamily: 'inherit', fontSize: 12 }}>Add it in Customize</button>
-          </>
+        ? <div>No {meta.name} link added yet.</div>
         : <div style={{ fontSize: 12 }}>Nothing here yet.</div>}
     </div>
   )
@@ -201,10 +193,9 @@ function MusicShell({ scUrl, spUrl, ytUrl, isOwner }) {
 }
 
 export default function Music() {
-  const { node, isOwner } = useProfile()
-  const { config } = useDesktopConfig()
-  const scUrl = (node.kind === 'member' ? config?.soundcloud_url : FLAGSHIP_MUSIC.soundcloud) || ''
-  const spUrl = (node.kind === 'member' ? config?.spotify_url : FLAGSHIP_MUSIC.spotify) || ''
-  const ytUrl = (node.kind === 'member' ? config?.youtube_url : FLAGSHIP_MUSIC.youtube) || ''
+  const { isOwner } = useProfile()
+  const scUrl = FLAGSHIP_MUSIC.soundcloud || ''
+  const spUrl = FLAGSHIP_MUSIC.spotify || ''
+  const ytUrl = FLAGSHIP_MUSIC.youtube || ''
   return <MusicShell scUrl={scUrl} spUrl={spUrl} ytUrl={ytUrl} isOwner={isOwner} />
 }

@@ -1,22 +1,24 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 
 export function useWindowManager() {
   const [windows, setWindows] = useState([])
-  const [nextZ, setNextZ] = useState(10)
+  // Focus order counter. A ref (not state) keeps openApp/focusApp stable, so
+  // effects that depend on them don't re-run every time a window is raised.
+  const nextZ = useRef(10)
 
   const openApp = useCallback((appId) => {
+    const z = nextZ.current++
     setWindows(prev => {
       const existing = prev.find(w => w.id === appId)
       if (existing) {
         return prev.map(w => w.id === appId
-          ? { ...w, minimized: false, zIndex: nextZ }
+          ? { ...w, minimized: false, zIndex: z }
           : w
         )
       }
-      return [...prev, { id: appId, zIndex: nextZ, minimized: false, maximized: false }]
+      return [...prev, { id: appId, zIndex: z, minimized: false, maximized: false }]
     })
-    setNextZ(z => z + 1)
-  }, [nextZ])
+  }, [])
 
   const closeApp = useCallback((id) => {
     setWindows(prev => prev.filter(w => w.id !== id))
@@ -35,11 +37,11 @@ export function useWindowManager() {
   }, [])
 
   const focusApp = useCallback((id) => {
+    const z = nextZ.current++
     setWindows(prev => prev.map(w =>
-      w.id === id ? { ...w, zIndex: nextZ, minimized: false } : w
+      w.id === id ? { ...w, zIndex: z, minimized: false } : w
     ))
-    setNextZ(z => z + 1)
-  }, [nextZ])
+  }, [])
 
   return { windows, openApp, closeApp, minimizeApp, maximizeApp, focusApp }
 }

@@ -4,7 +4,6 @@ import { APP_REGISTRY, MENU_CATEGORIES } from '../apps/registry'
 import { MobilePanel } from '../windows/MobilePanel'
 import { AppIcon } from './AppIcon'
 import { useNodeView } from './useNodeView'
-import { usePresence } from '../hooks/usePresence'
 import { setInitialItem } from '../hooks/useInitialItem'
 import daytime from '../assets/wallpapers/daytime.jpg'
 import nighttime from '../assets/wallpapers/nighttime.jpg'
@@ -61,8 +60,7 @@ const IOS_GLYPHS = {
   pong: '🏓', asteroids: '☄️', pacman: '👾', spaceinvaders: '👽',
   arkanoid: '🧱', fighter: '🤖', snake: '🐍', '2048': '🔢',
   flappybird: '🐤', tetris: '▦', sudoku: '9', doodlejump: '↑',
-  fruitninja: '🔪', admin: '⚙️', signup: '✨', customize: '⚙️',
-  profile: '👤', notifications: '📟', chemfeed: '📡', directory: '👥',
+  fruitninja: '🔪', admin: '⚙️', signup: '🔑',
 }
 
 // ── App Icon (iOS 1 glossy rounded square) ──
@@ -169,11 +167,6 @@ function getIconBg(id) {
     trips: 'linear-gradient(180deg, #5AC8FA, #007AFF)',
     admin: 'linear-gradient(180deg, #8E8E93, #4A4A4E)',
     signup: 'linear-gradient(180deg, #FF6B35, #B23A12)',
-    customize: 'linear-gradient(180deg, #5856D6, #3634A3)',
-    profile: 'linear-gradient(180deg, #34C759, #1B8C3A)',
-    notifications: 'linear-gradient(180deg, #FF3B30, #CC2222)',
-    chemfeed: 'linear-gradient(180deg, #FF9500, #CC7700)',
-    directory: 'linear-gradient(180deg, #5AC8FA, #007AFF)',
   }
   return colors[id] || 'linear-gradient(180deg, #636366, #3A3A3C)'
 }
@@ -317,8 +310,7 @@ function NotificationBanner({ onTap }) {
 // ── Main Shell ──
 export function MobileShell({ windowManager }) {
   const { openApp, closeApp } = windowManager
-  const { node, isOwner, currentUser, apps, labelFor, themeVars, wallpaper } = useNodeView()
-  usePresence({ track: currentUser?.id })
+  const { node, apps, labelFor, themeVars, wallpaper } = useNodeView()
   const [activeAppId, setActiveAppId] = useState(null)
   const [page, setPage] = useState(0)
   const [gamesOpen, setGamesOpen] = useState(false)
@@ -355,7 +347,7 @@ export function MobileShell({ windowManager }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node])
 
-  // Deep-link on load: /u/:handle?app=<id>&item=<id> opens that app on the item.
+  // Deep-link on load: /?app=<id>&item=<id> opens that app on the item.
   useEffect(() => {
     const p = new URLSearchParams(window.location.search)
     const app = p.get('app'), item = p.get('item')
@@ -365,13 +357,6 @@ export function MobileShell({ windowManager }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  // Land in edit mode: /u/:handle?edit=1 auto-opens Customize for the owner.
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('edit') === '1' && node.kind === 'member' && isOwner) handleOpen('customize')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [node, isOwner])
 
   const activeAppBase = activeAppId ? APP_REGISTRY.find(a => a.id === activeAppId) : null
   const activeApp = activeAppBase ? { ...activeAppBase, label: labelFor(activeAppBase) } : null

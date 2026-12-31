@@ -8,16 +8,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 > Note: the product was originally specced as "EricOS" and some internals still use that name (e.g. the `ericOS:openApp` DOM event). The user-facing brand is **ChemNet** (page title, localStorage keys `chemnet_*`, seed scripts).
 
-## Social platform conversion (in progress)
+## Member platform (retired)
 
-This repo is being converted into a multi-tenant social platform — "everyone gets their own ChemNet node." **Design source of truth: `SOCIAL_PLATFORM_BUILD_SPEC.md`. Per-phase build instructions: `PHASE_0_CLAUDE_CODE_PROMPT.md` … `PHASE_3_CLAUDE_CODE_PROMPT.md`.**
+The site was partly converted into a multi-tenant "everyone gets their own ChemNet node" platform, then that was **phased out**. Member nodes (`/u/:handle`), the `/me` setup wizard, and the Make Your Own / Profile / Members / ChemFeed / Notifications / Customize / About ChemNet apps are gone; `/u/*` and `/me` redirect to `/`. The `members` / `platform` schemas and their data (one member, `@divinedancestudio`) were **left in Supabase untouched**, and the specs (`SOCIAL_PLATFORM_BUILD_SPEC.md`, `PHASE_*`) are historical.
 
-Non-negotiable rules for all platform work:
-
-- **Never alter `public.*` / Eric's existing tables or content.** They are the flagship hub node (single-tenant). Everything is additive in two new schemas: `members` (multi-tenant, one row per `user_id`) and `platform` (`profiles`, `follows`, `notifications`, `reports`, `blocks`).
-- All app data access goes through the **repo layer** (`src/lib/repo`, `useRepo()`) resolved by `ProfileContext`: `flagshipRepo` on `/`, `memberRepo(userId)` on `/u/:handle`. Apps still receive **no props**.
-- Cross-user writes RLS forbids (notifications, etc.) are done via security-definer triggers / Edge Functions — never a client inserting a row "for" another user.
-- After applying `members`/`platform` migrations, **expose both schemas** in Supabase → Settings → API → "Exposed schemas" or every `supabase.schema(...)` call fails.
+What still uses that plumbing on the flagship:
+- `signup` is now a plain visitor **Sign in** app (magic link / Google, back to `/`), opened from the Start menu, Blog likes, and Messages. No handles.
+- Blog likes use `platform.reactions`; Messages uses `members.messages`; Mail's `send_mail` writes `members.mail_log`. Both schemas must stay exposed in Supabase → Settings → API.
+- The repo layer (`useRepo()`, `flagshipRepo`, plus the now-unused `memberRepo`) and `ProfileContext` (`node` is always `{ kind: 'flagship' }`) remain; apps still receive no props.
 
 ## Commands
 

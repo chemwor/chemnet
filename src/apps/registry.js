@@ -15,21 +15,6 @@ export const APP_REGISTRY = [
     hideFromDesktop: true, // opens on boot; no need for a desktop icon
   },
   {
-    // "About ChemNet" — platform explainer opened from the Start Menu on every
-    // node. Hidden from desktop/menus/taskbar; only reachable via that item.
-    id: 'aboutchemnet',
-    label: 'About ChemNet',
-    icon: 'help',
-    component: () => import('./AboutChemNet/AboutChemNet.jsx'),
-    defaultSize: { width: 460, height: 420 },
-    defaultPosition: { x: 160, y: 80 },
-    openOnBoot: false,
-    pinned: false,
-    auth: false,
-    category: null,
-    hideFromDesktop: true,
-  },
-  {
     id: 'aboutme',
     label: 'About',
     icon: 'profilecard',
@@ -242,92 +227,19 @@ export const APP_REGISTRY = [
     category: null,
   },
   {
-    // "Make your own" — signup → handle-claim → provision. Flagship hub only.
+    // Visitor sign-in (magic link / Google). Only needed for Blog likes and
+    // Messages; signed-in visitors see who they are and can sign out.
     id: 'signup',
-    label: 'Make Your Own',
+    label: 'Sign in',
     icon: 'computer',
     component: () => import('./Signup/Signup.jsx'),
-    defaultSize: { width: 440, height: 460 },
+    defaultSize: { width: 400, height: 400 },
     defaultPosition: { x: 160, y: 70 },
     openOnBoot: false,
-    pinned: true,
-    auth: false,
-    category: null,
-    visibility: 'guest',   // logged-out OR node-less; hidden on your own node
-  },
-  {
-    // Profile + follow/unfollow + follower/following — member nodes.
-    id: 'profile',
-    label: 'Profile',
-    icon: 'profileuser',
-    component: () => import('./Profile/Profile.jsx'),
-    defaultSize: { width: 420, height: 480 },
-    defaultPosition: { x: 150, y: 60 },
-    openOnBoot: false,
     pinned: false,
     auth: false,
     category: null,
-    memberOnly: true,
-    visibility: 'public',
-  },
-  {
-    // Your notifications (follows, guestbook signs, mail) — your own node only.
-    id: 'notifications',
-    label: 'Notifications',
-    icon: 'pager',
-    component: () => import('./Notifications/Notifications.jsx'),
-    defaultSize: { width: 460, height: 480 },
-    defaultPosition: { x: 160, y: 50 },
-    openOnBoot: false,
-    pinned: false,
-    auth: false,
-    category: null,
-    visibility: 'owner',
-  },
-  {
-    // Feed of recent posts from people you follow — your own node only.
-    id: 'chemfeed',
-    label: 'ChemFeed',
-    icon: 'digest',
-    component: () => import('./ChemFeed/ChemFeed.jsx'),
-    defaultSize: { width: 500, height: 500 },
-    defaultPosition: { x: 130, y: 50 },
-    openOnBoot: false,
-    pinned: false,
-    auth: false,
-    category: null,
-    visibility: 'owner',
-  },
-  {
-    // Member directory + friends — discover people, manage friends/invites.
-    // Available on every node (the Members list is global; Friends/Requests/
-    // Invite are the viewer's own).
-    id: 'directory',
-    label: 'Members',
-    icon: 'people',
-    component: () => import('./Directory/Directory.jsx'),
-    defaultSize: { width: 480, height: 520 },
-    defaultPosition: { x: 140, y: 60 },
-    openOnBoot: false,
-    pinned: false,
-    auth: false,
-    category: null,
-    visibility: 'public',
-  },
-  {
-    // L2 customization editor — member node owners only.
-    id: 'customize',
-    label: 'Customize',
-    icon: 'settings',
-    component: () => import('./Customize/Customize.jsx'),
-    defaultSize: { width: 560, height: 540 },
-    defaultPosition: { x: 120, y: 40 },
-    openOnBoot: false,
-    pinned: false,
-    auth: false,
-    category: null,
-    memberOnly: true,
-    visibility: 'owner',
+    hideFromDesktop: true,
   },
 
   // ── Stats ──

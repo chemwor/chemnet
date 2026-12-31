@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { APP_REGISTRY, MENU_CATEGORIES } from '../apps/registry'
 import { AppIcon } from './AppIcon'
+import { useProfile } from '../context/ProfileContext'
 
 function MenuItem({ icon, label, hasSubmenu, onClick, onMouseEnter }) {
   return (
@@ -41,6 +42,7 @@ function Separator() {
 }
 
 export function StartMenu({ onOpenApp, onClose, apps = APP_REGISTRY, labelFor = (a) => a.label }) {
+  const { currentUser } = useProfile()
   const [activeSubmenu, setActiveSubmenu] = useState(null)
 
   const topLevelApps = apps.filter(a => !a.category && !a.hideFromDesktop)
@@ -174,9 +176,9 @@ export function StartMenu({ onOpenApp, onClose, apps = APP_REGISTRY, labelFor = 
           />
           <MenuItem
             icon="help"
-            label="About ChemNet"
+            label={currentUser ? 'Account' : 'Sign in'}
             onMouseEnter={() => setActiveSubmenu(null)}
-            onClick={() => handleOpen('aboutchemnet')}
+            onClick={() => handleOpen('signup')}
           />
         </div>
       </motion.div>

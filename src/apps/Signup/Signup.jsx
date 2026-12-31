@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useAuth } from '../../hooks/useAuth'
 
-// "Make your own" — the signup → handle-claim → provision flow, shown on the
-// flagship hub. Desktop-native styling via theme CSS vars.
+// Visitor sign-in. Signing in only unlocks Blog likes and Messages; there is
+// no account setup beyond the magic link / Google round trip.
 const panel = {
   position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
   background: 'var(--color-surface)', fontFamily: '"Courier Prime", "Courier New", monospace', padding: 20,
@@ -21,102 +21,29 @@ const button = {
   border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 'bold', fontSize: 13, marginTop: 10,
 }
 
-const ERR_TEXT = {
-  handle_taken: 'That handle is taken. Try another.',
-  invalid_handle: 'Use 3–20 chars: lowercase letters, numbers, underscores.',
-  provision_failed: 'Something went wrong provisioning your node. Try again.',
-}
-
 export default function Signup() {
-  const { user, profile, needsHandle, isAdmin, loading, loginWithMagicLink, loginWithGoogle, claimHandle } = useAuth()
+  const { user, loading, loginWithMagicLink, loginWithGoogle, logout } = useAuth()
   const [email, setEmail] = useState('')
   const [sent, setSent] = useState(false)
-  const [handle, setHandle] = useState('')
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   if (loading) {
     return <div style={{ ...panel, color: 'var(--color-text-secondary)' }}>Loading…</div>
   }
 
-  // Hub admin (Eric) — the flagship IS their node; never prompt a handle claim.
-  if (user && isAdmin) {
+  if (user) {
     return (
       <div style={panel}>
         <div style={{ ...card, textAlign: 'center' }}>
-          <div style={{ fontSize: 32, marginBottom: 8 }}>🛰️</div>
-          <div style={{ fontWeight: 'bold', marginBottom: 6 }}>You're the ChemNet hub.</div>
-          <div style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginBottom: 14 }}>
-            Your desktop is the flagship at <code style={{ color: 'var(--color-accent)' }}>/</code>.
-          </div>
-          <a href="/" style={{ ...button, display: 'block', textDecoration: 'none', textAlign: 'center' }}>Go to my desktop →</a>
+          <div style={{ fontSize: 32, marginBottom: 8 }}>🔑</div>
+          <div style={{ fontWeight: 'bold', marginBottom: 6 }}>You're signed in.</div>
+          <div style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginBottom: 4, wordBreak: 'break-all' }}>{user.email}</div>
+          <button onClick={logout} style={button}>Sign out</button>
         </div>
       </div>
     )
   }
 
-  // Step 3 — already has a node
-  if (user && profile) {
-    return (
-      <div style={panel}>
-        <div style={{ ...card, textAlign: 'center' }}>
-          <div style={{ fontSize: 32, marginBottom: 8 }}>🛰️</div>
-          <div style={{ fontWeight: 'bold', marginBottom: 6 }}>You're on the network.</div>
-          <div style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginBottom: 14 }}>
-            Your node lives at <code style={{ color: 'var(--color-accent)' }}>/u/{profile.handle}</code>.
-          </div>
-          <a href={`/u/${profile.handle}`} style={{ ...button, display: 'block', textDecoration: 'none', textAlign: 'center' }}>
-            Go to my desktop →
-          </a>
-          <a href={`/u/${profile.handle}?edit=1`} style={{ display: 'block', marginTop: 8, fontSize: 12, color: 'var(--color-accent)' }}>
-            Customize it
-          </a>
-        </div>
-      </div>
-    )
-  }
-
-  // Step 2 — logged in, needs to claim a handle
-  if (user && needsHandle) {
-    const submit = async () => {
-      setError('')
-      setBusy(true)
-      const res = await claimHandle(handle)
-      setBusy(false)
-      if (res.error) { setError(ERR_TEXT[res.error.message] || res.error.message); return }
-      // Land on the new node in edit mode.
-      window.location.href = `/u/${res.handle}?edit=1`
-    }
-    return (
-      <div style={panel}>
-        <div style={card}>
-          <div style={{ fontSize: 32, marginBottom: 8, textAlign: 'center' }}>🌐</div>
-          <div style={{ fontWeight: 'bold', marginBottom: 4, textAlign: 'center' }}>Claim your handle</div>
-          <div style={{ color: 'var(--color-text-secondary)', fontSize: 12, marginBottom: 14, textAlign: 'center' }}>
-            This becomes your address: <code>/u/&lt;handle&gt;</code>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ color: 'var(--color-text-secondary)', fontSize: 13 }}>/u/</span>
-            <input
-              value={handle}
-              onChange={e => { setHandle(e.target.value.toLowerCase()); setError('') }}
-              onKeyDown={e => e.key === 'Enter' && !busy && submit()}
-              placeholder="your_handle"
-              maxLength={20}
-              autoFocus
-              style={input}
-            />
-          </div>
-          <button onClick={submit} disabled={busy} style={{ ...button, opacity: busy ? 0.6 : 1 }}>
-            {busy ? 'Provisioning…' : 'Make my node'}
-          </button>
-          {error && <div style={{ marginTop: 8, fontSize: 12, color: '#FF5555' }}>{error}</div>}
-        </div>
-      </div>
-    )
-  }
-
-  // Step 1 — not logged in
   const send = async () => {
     setError('')
     const { error: err } = await loginWithMagicLink(email)
@@ -126,10 +53,10 @@ export default function Signup() {
   return (
     <div style={panel}>
       <div style={card}>
-        <div style={{ fontSize: 32, marginBottom: 8, textAlign: 'center' }}>✨</div>
-        <div style={{ fontWeight: 'bold', marginBottom: 4, textAlign: 'center' }}>Make your own ChemNet</div>
+        <div style={{ fontSize: 32, marginBottom: 8, textAlign: 'center' }}>🔑</div>
+        <div style={{ fontWeight: 'bold', marginBottom: 4, textAlign: 'center' }}>Sign in</div>
         <div style={{ color: 'var(--color-text-secondary)', fontSize: 12, marginBottom: 14, textAlign: 'center', lineHeight: 1.5 }}>
-          Get your own retro-OS desktop at <code>/u/&lt;handle&gt;</code>. Sign in with a magic link to start.
+          Sign in to like posts and send messages.
         </div>
         {sent ? (
           <div style={{ textAlign: 'center', color: 'var(--color-accent)', fontSize: 13 }}>
